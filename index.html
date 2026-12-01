@@ -363,8 +363,13 @@ function _isElectrolitRoll(r){
 }
 // Canonicalize the Customer cell at import so Electrolit variants collapse to one name, which
 // drives its FEFO + pallet handling. Every non-Electrolit name passes straight through.
+// Normalized customer key for MATCHING only (case-insensitive, whitespace collapsed incl.
+// tabs/non-breaking spaces). Two rolls whose Customer differs only by case or spacing share a
+// key, so the per-customer import replace treats them as one customer and no stale "orphan" roll
+// (one the grid shows identically because HTML collapses the extra space) survives a re-import.
+function custKey(c){ return (c==null?'':c).toString().replace(/\s+/g,' ').trim().toUpperCase(); }
 function canonCustomer(c){
-  var s=(c==null?'':c).toString().trim();
+  var s=(c==null?'':c).toString().replace(/\s+/g,' ').trim();   // collapse internal whitespace on store
   if(/ELECTROLIT/i.test(s)) return 'Electrolit';
   return s;
 }
@@ -672,7 +677,7 @@ function setSyncStatus(s) {
 // ─── AUTO-UPDATE ───────────────────────────────────────────
 // Publishes this build to Firebase; when a newer build is published elsewhere, open
 // clients hard-reload to pick it up (like the Dock Scheduler). BUMP APP_BUILD EVERY RELEASE.
-const APP_BUILD = 156;
+const APP_BUILD = 158;
 const VERSION_PATH = '6021/appVersion';
 // A downloaded copy opened as a local file (file://) is a TEST build. The LIVE app is served
 // over http(s). A test build NEVER publishes its version or auto-reloads, so opening it to
@@ -1359,17 +1364,18 @@ function importDIR(wb) {
 // clobber inventory another device imported. Falls back to a local write if the read fails.
 function commitInventoryFresh6021(incomingCustomers) {
   const inc = (incomingCustomers instanceof Set) ? incomingCustomers : new Set(incomingCustomers||[]);
+  const incKeys = new Set([...inc].map(custKey));   // match customers case/space-insensitively
   const toCompact = r => ({ ...r,
     dateRecd: r.dateRecd ? r.dateRecd.getTime() : null,
     expDate:  r.expDate  ? r.expDate.getTime()  : null,
     dirExpDate: r.dirExpDate ? r.dirExpDate.getTime() : null });
   if (!db) return;
   if (!inc.size) { db.ref('6021/inventory').set(state.inventory.map(toCompact)).catch(()=>{}); return; }
-  const mine = state.inventory.filter(r => inc.has(r.customer)).map(toCompact);
+  const mine = state.inventory.filter(r => incKeys.has(custKey(r.customer))).map(toCompact);
   db.ref('6021/inventory').once('value').then(snap => {
     const val = snap.val();
     const fresh = Array.isArray(val) ? val : (val ? Object.values(val) : []);
-    const kept = fresh.filter(r => r && !inc.has(r.customer||''));
+    const kept = fresh.filter(r => r && !incKeys.has(custKey(r.customer||'')));
     db.ref('6021/inventory').set(kept.concat(mine)).catch(()=>{});
   }).catch(() => { db.ref('6021/inventory').set(state.inventory.map(toCompact)).catch(()=>{}); });
 }
@@ -1421,7 +1427,8 @@ function importInventory(wb, filename, batchMode=false) {
   // Remove existing rolls for these customers before re-importing
   if (incomingCustomers.size) {
     const before = state.inventory.length;
-    state.inventory = state.inventory.filter(r=>!incomingCustomers.has(r.customer));
+    const incomingKeys = new Set([...incomingCustomers].map(custKey));   // case/space-insensitive match
+    state.inventory = state.inventory.filter(r=>!incomingKeys.has(custKey(r.customer)));
     console.log('Replaced '+( before-state.inventory.length)+' existing rolls for: '+[...incomingCustomers].join(', '));
   }
 
@@ -4059,7 +4066,7 @@ function showEDIImportFile() {
   <!-- Top bar -->
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
     <div style="font-size:14px;font-weight:bold;letter-spacing:2px">📄 EDI IMPORT FILE BUILDER</div>
-    
+    <button class="btn btn-sm" onclick="showEDIArchive()" title="View loads auto-archived after 2 weeks — restore or delete">📦 Archived Loads</button>
   </div>
 
   <!-- DIR Column Mapping -->
@@ -13975,6 +13982,108 @@ function _ediInputFocused(){
   if (!a || !a.id) return false;
   return /^(upm-|catm?-|ipg-|hbh-|tr-|edi-|sci-|domtar-)/.test(a.id);
 }
+
+// ═══ EDI LOAD ARCHIVE — keep the active set (and the browser's local offline copy) small ═══
+// Loads older than 2 weeks are moved out of the active EDI branches into a SEPARATE Firebase
+// node (6021/ediLoadsArchive) that is NOT part of _ediSnapshot — so it never counts against the
+// localStorage offline mirror (the thing that was overflowing). Runs once per session after the
+// loads first sync. Nothing is lost: archived loads stay fully retrievable in the 📦 Archived
+// Loads viewer, and Restore brings one back to the active set.
+const EDI_ARCH_ROOT = '6021/ediLoadsArchive';
+const EDI_ARCH_AGE_MS = 14 * 24 * 60 * 60 * 1000;   // 2 weeks
+var _EDI_TYPE_LABEL = { hbh:'HBH', ipg:'IPG / SOM', cat:'Catalyst', catMerge:'Catalyst Merge', sciPack:'Sci Games (packlist)', tr:'Twin Rivers', upm:'UPM', domtar:'Domtar' };
+function _ediAutoArchive(){
+  if(!db) return;
+  const cutoff = Date.now() - EDI_ARCH_AGE_MS;
+  const arch = {}, next = {}; let moved = 0;
+  function sweep(arr, key){
+    const keep=[];
+    (arr||[]).forEach(function(l){
+      if(l && l._ts && l._ts < cutoff){ if(!l._id) l._id=_ediNewId(); arch[l._id]=Object.assign({}, l, {_arch:key, _archAt:Date.now()}); moved++; }
+      else keep.push(l);
+    });
+    next[key]=keep;
+  }
+  sweep(_ediHBHLoads,'hbh'); sweep(_ipgLoads,'ipg'); sweep(_catLoads,'cat'); sweep(_catMergeGroups,'catMerge');
+  sweep(window._sciPackLoads,'sciPack'); sweep(window._upmLoads,'upm'); sweep(window._domtarLoads,'domtar');
+  const tr = window._ediTRLoads||{}, trKeep={};
+  Object.keys(tr).forEach(function(k){
+    const l=tr[k];
+    if(l && l._ts && l._ts < cutoff){ if(!l._id) l._id=_ediNewId(); arch[l._id]=Object.assign({}, l, {_arch:'tr', _archKey:k, _archAt:Date.now()}); moved++; }
+    else trKeep[k]=l;
+  });
+  if(!moved) return;
+  // Persist the archive FIRST; only trim the active set once that write succeeds (so a failed
+  // write can never drop loads). The listener restores the untrimmed set on its next fire.
+  db.ref(EDI_ARCH_ROOT).update(arch).then(function(){
+    _ediHBHLoads=next.hbh; _ipgLoads=next.ipg; _catLoads=next.cat; _catMergeGroups=next.catMerge;
+    window._sciPackLoads=next.sciPack; window._upmLoads=next.upm; window._domtarLoads=next.domtar; window._ediTRLoads=trKeep;
+    _ediSave();
+    try{ if(state.currentView==='edi' && !_ediInputFocused()) showEDIImportFile(); }catch(e){}
+    try{ console.log('EDI auto-archive: moved '+moved+' load(s) older than 2 weeks to the archive.'); }catch(e){}
+  }).catch(function(e){ try{ console.warn('EDI archive write failed — active loads left untouched', e); }catch(_){} });
+}
+function _ediArchLabel(l){ return (l && _EDI_TYPE_LABEL[l._arch]) || (l && l._arch) || '—'; }
+function _ediArchRowCount(l){ if(!l) return 0; if(Array.isArray(l.rows)) return l.rows.length; if(Array.isArray(l.lots)) return l.lots.length; return 0; }
+function _ediArchWhen(l){ const t=l&&(l._archAt||l._ts); return t?new Date(t).toLocaleDateString('en-US'):'—'; }
+function _ediArchName(l){ return String((l&&(l.po||l.order||l.load||l.shipment||l.bol||l._id))||'—'); }
+function showEDIArchive(){
+  if(!db){ try{ showAlert('Offline — the archive is unavailable right now.','warning'); }catch(e){} return; }
+  const host=document.getElementById('modal-container'); if(!host) return;
+  host.innerHTML='<div class="modal-overlay" onclick="if(event.target===this)closeModal()"><div class="modal" style="width:760px;max-width:96vw"><h2>📦 Archived EDI Loads</h2><div style="color:var(--text2);font-size:12px;padding:12px 0">Loading…</div><div class="modal-actions"><button class="btn" onclick="closeModal()">Close</button></div></div></div>';
+  db.ref(EDI_ARCH_ROOT).once('value').then(function(snap){
+    const data=snap.val()||{};
+    const loads=Object.keys(data).map(function(id){ return Object.assign({}, data[id], {_id:id}); })
+      .sort(function(a,b){ return (b._archAt||b._ts||0)-(a._archAt||a._ts||0); });
+    let body;
+    if(!loads.length){
+      body='<div style="padding:22px;text-align:center;color:var(--text2)">No archived loads yet. Loads older than 2 weeks are moved here automatically to keep the live set small.</div>';
+    } else {
+      body='<div style="font-size:11px;color:var(--text2);margin-bottom:8px">'+loads.length+' archived load'+(loads.length!==1?'s':'')+' · older than 2 weeks, kept out of the live set to save space. <b>Restore</b> brings one back to active.</div>'
+        +'<div style="max-height:60vh;overflow-y:auto"><table class="data-table" style="width:100%;font-size:12px"><thead><tr>'
+        +'<th style="text-align:left;padding:5px 8px">Customer</th><th style="text-align:left;padding:5px 8px">PO / Order</th><th style="text-align:right;padding:5px 8px">Lines</th><th style="text-align:left;padding:5px 8px">Archived</th><th></th></tr></thead><tbody>'
+        + loads.map(function(l){ return '<tr>'
+            +'<td style="padding:5px 8px;font-weight:bold;color:var(--accent)">'+_ediArchLabel(l)+'</td>'
+            +'<td style="padding:5px 8px">'+_ediArchName(l).replace(/</g,'&lt;')+'</td>'
+            +'<td style="padding:5px 8px;text-align:right">'+_ediArchRowCount(l)+'</td>'
+            +'<td style="padding:5px 8px;color:var(--text2)">'+_ediArchWhen(l)+'</td>'
+            +'<td style="padding:5px 8px;text-align:right;white-space:nowrap">'
+              +'<button class="btn btn-sm" onclick="_ediRestoreArchived(\''+l._id+'\')" title="Move back to active loads">↩ Restore</button> '
+              +'<button class="btn btn-sm btn-danger" onclick="_ediDeleteArchived(\''+l._id+'\')" title="Delete permanently">✕</button>'
+            +'</td></tr>'; }).join('')
+        +'</tbody></table></div>';
+    }
+    host.innerHTML='<div class="modal-overlay" onclick="if(event.target===this)closeModal()"><div class="modal" style="width:760px;max-width:96vw"><h2>📦 Archived EDI Loads</h2>'+body+'<div class="modal-actions"><button class="btn" onclick="closeModal()">Close</button></div></div></div>';
+  }).catch(function(){ try{ showAlert('Could not load the archive.','danger'); }catch(e){} });
+}
+function _ediRestoreArchived(id){
+  if(!db) return;
+  db.ref(EDI_ARCH_ROOT+'/'+id).once('value').then(function(snap){
+    const l=snap.val(); if(!l){ showEDIArchive(); return; }
+    const key=l._arch, trKey=l._archKey;
+    const clean=Object.assign({}, l); delete clean._arch; delete clean._archAt; delete clean._archKey;
+    clean._ts=Date.now();   // reset age so it is not immediately re-archived
+    if(key==='tr'){ window._ediTRLoads=window._ediTRLoads||{}; window._ediTRLoads[trKey||clean.load||clean._id]=clean; }
+    else if(key==='hbh'){ _ediHBHLoads.push(clean); }
+    else if(key==='ipg'){ _ipgLoads.push(clean); }
+    else if(key==='cat'){ _catLoads.push(clean); }
+    else if(key==='catMerge'){ _catMergeGroups.push(clean); }
+    else if(key==='sciPack'){ window._sciPackLoads=window._sciPackLoads||[]; window._sciPackLoads.push(clean); }
+    else if(key==='upm'){ window._upmLoads=window._upmLoads||[]; window._upmLoads.push(clean); }
+    else if(key==='domtar'){ window._domtarLoads=window._domtarLoads||[]; window._domtarLoads.push(clean); }
+    else { try{ showAlert('Unknown load type — cannot restore automatically.','warning'); }catch(e){} return; }
+    db.ref(EDI_ARCH_ROOT+'/'+id).remove();
+    _ediSave();
+    try{ showAlert('✓ Load restored to active EDI loads.','success'); }catch(e){}
+    showEDIArchive();
+  }).catch(function(){});
+}
+function _ediDeleteArchived(id){
+  if(!db) return;
+  if(!confirm('Permanently delete this archived load? This cannot be undone.')) return;
+  db.ref(EDI_ARCH_ROOT+'/'+id).remove().then(function(){ showEDIArchive(); }).catch(function(){});
+}
+
 function _ediListen(){
   if (!db) return;
   db.ref(EDI_FB_ROOT).on('value', function(snap){
@@ -14005,6 +14114,7 @@ function _ediListen(){
     const cur = _ediSnapshot();
     Object.keys(cur).forEach(function(k){ _ediLastWritten[k] = JSON.stringify(cur[k]||{}); });
     _ediSaveLocal();
+    if (!window._ediArchiveChecked){ window._ediArchiveChecked=true; try{ _ediAutoArchive(); }catch(e){} }
     // Only refresh the EDI screen, and never while someone is typing in it.
     if (state.currentView === 'edi' && !_ediInputFocused()) showEDIImportFile();
   }, function(e){ console.warn('EDI listener error', e); });
