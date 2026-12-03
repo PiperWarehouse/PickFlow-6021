@@ -677,7 +677,7 @@ function setSyncStatus(s) {
 // ─── AUTO-UPDATE ───────────────────────────────────────────
 // Publishes this build to Firebase; when a newer build is published elsewhere, open
 // clients hard-reload to pick it up (like the Dock Scheduler). BUMP APP_BUILD EVERY RELEASE.
-const APP_BUILD = 158;
+const APP_BUILD = 169;
 const VERSION_PATH = '6021/appVersion';
 // A downloaded copy opened as a local file (file://) is a TEST build. The LIVE app is served
 // over http(s). A test build NEVER publishes its version or auto-reloads, so opening it to
@@ -1074,9 +1074,13 @@ function recordImportStamp(type){
   state.importStamps[type] = rec;
   if (db) db.ref('6021/importStamps/'+type).set(rec).catch(()=>{});
 }
-function ipStampHtml(type){
+function ipStampHtml(type, label){
   const s = (state.importStamps||{})[type];
-  return s && s.at ? '<div style="color:var(--accent);font-size:10px;margin-top:3px">Last import: '+new Date(s.at).toLocaleString()+(s.by?' \u00b7 '+s.by:'')+'</div>' : '';
+  return s && s.at ? '<div style="color:var(--accent);font-size:10px;margin-top:3px">'+(label||'Last import:')+' '+new Date(s.at).toLocaleString()+(s.by?' \u00b7 '+s.by:'')+'</div>' : '';
+}
+function clearStampLine(){
+  const s=(state.importStamps||{})['clear'];
+  return s && s.at ? '<div style="font-size:11px;color:var(--text2);margin:-4px 0 12px">\uD83E\uDDF9 Inventory last cleared: '+new Date(s.at).toLocaleString()+(s.by?' \u00b7 '+s.by:'')+'</div>' : '';
 }
 function importedCustomersHtml(){
   const inv = state.inventory||[]; if(!inv.length) return '';
@@ -1108,7 +1112,7 @@ function showImport() {
           </label>
           <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:12px">
             <input type="radio" name="itype" value="clear" style="margin-top:2px">
-            <div><div style="font-weight:bold;color:var(--danger)">Clear All Inventory</div><div style="color:var(--text2);font-size:11px">Remove all inventory and start fresh (keeps tickets) — Admin only</div></div>
+            <div style="flex:1"><div style="font-weight:bold;color:var(--danger)">Clear All Inventory</div><div style="color:var(--text2);font-size:11px">Remove all inventory and start fresh (keeps tickets) — Admin only</div>${ipStampHtml('clear','Last cleared:')}</div>
           </label>` : ''}
         </div>
         <button class="btn btn-primary" onclick="triggerImport()" style="width:100%">Choose File →</button>
@@ -1131,6 +1135,7 @@ function triggerImport() {
     if (!confirm('Clear all inventory data? Tickets will be kept.')) return;
     state.inventory = [];
     db.ref('6021/inventory').set([]).catch(()=>{});
+    recordImportStamp('clear');
     closeModal();
     showAlert('Inventory cleared.','success');
     showDashboard();
@@ -1544,6 +1549,9 @@ function parseDate(v) {
 
 // ─── ROLL SEQUENCING ──────────────────────────────────────────────────────────
 function getCustomerGroup(customer, buRaw) {
+  // Electrolit is perishable → ALWAYS FEFO (earliest Expiration first), regardless of the BU
+  // code its inventory rows happen to carry. Guard before the BU-sequence lookup below.
+  if (/ELECTROLIT/i.test(customer||'')) return 'FEFO';
   if (buRaw) {
     const key = buRaw.toString().trim().substring(0,3).toUpperCase();
     // Check Firebase-loaded map first, then hardcoded defaults
@@ -1724,6 +1732,7 @@ function showDashboard() {
       <div style="flex-shrink:0">
         <div class="section-title">SYSTEM OVERVIEW</div>
         ${buildStatCards()}
+        ${clearStampLine()}
         <div class="section-title" style="margin-bottom:8px">OPEN TICKETS (${state.tickets.length})</div>
       </div>
       <div style="flex:1;min-height:0;overflow-y:auto;padding-right:4px">
@@ -4238,6 +4247,7 @@ function showEDIImportFile() {
           +'<div style='+dq+'font-size:10px;color:var(--text2)'+dq+'>'+g.customerName+' &nbsp;·&nbsp; '+g.lots.length+' rolls'+(sciVeh?(' &nbsp;·&nbsp; <span style='+dq+'color:var(--accent);font-weight:bold;font-size:12px'+dq+'>🚛 Trailer / Rail Car '+sciVeh+'</span>'):'')+'</div>'
           +(sciStampStr?'<div style='+dq+'font-size:9px;color:var(--accent2)'+dq+'>✓ '+sciStampStr+'</div>':'')
           +'</div>'
+          +'<button onclick='+dq+'_pvSci(&quot;'+key+'&quot;)'+dq+' title='+dq+'Preview on screen (no download)'+dq+' style='+dq+'background:none;border:1px solid var(--accent2);color:var(--accent2);border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px'+dq+'>👁 Preview</button>'
           +'<button onclick='+dq+'exportSingleSci(&quot;'+key+'&quot;)'+dq
           +' style='+dq+'background:var(--accent2);color:#fff;border:none;border-radius:5px;padding:4px 12px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px'+dq+'>Export</button>'
           +'<button onclick='+dq+(isPack?('deleteSciPackLoad(&quot;'+g._id+'&quot;)'):('deleteEDISciLoad(&quot;'+key+'&quot;)'))+dq
@@ -4320,6 +4330,7 @@ function showEDIImportFile() {
         +'<div style='+dq+'font-size:10px;color:var(--text2)'+dq+'>rolls</div>'
         +(hbhStampStr?'<div style='+dq+'font-size:9px;color:var(--warning);white-space:nowrap;margin-top:2px'+dq+'>✓ '+hbhStampStr+'</div>':'')
         +'</div>'
+        +'<button onclick='+dq+'_pvHBH('+i+')'+dq+' title='+dq+'Preview on screen (no download)'+dq+' style='+dq+'background:none;border:1px solid var(--warning);color:var(--warning);border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px'+dq+'>👁 Preview</button>'
         +'<button onclick='+dq+'exportSingleHBH('+i+')'+dq
         +' style='+dq+'background:var(--warning);color:#fff;border:none;border-radius:5px;padding:4px 12px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px'+dq+'>Export</button>'
         +'<button onclick='+dq+'deleteEDIHBHLoad('+i+')'+dq
@@ -4730,6 +4741,7 @@ function renderIPGLoads() {
     h += '</div>';
     h += '<div style="font-weight:bold;font-size:13px;white-space:nowrap">' + totalRolls + ' rolls</div>';
     h += '<button onclick="toggleEDIDetail(&quot;' + detailId + '&quot;)" style="background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:3px 8px;cursor:pointer;font-size:11px">▼</button>';
+    h += '<button onclick="_pvIPG(' + i + ')" title="Preview on screen (no download)" style="background:none;border:1px solid var(--accent);color:var(--accent);border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>';
     h += '<button onclick="exportIPGLoad(' + i + ')" style="background:var(--accent);color:#fff;border:none;border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700">Export</button>';
     h += '<button onclick="deleteIPGLoad(' + i + ')" title="Remove load" style="background:none;border:none;cursor:pointer;font-size:14px;color:var(--danger);padding:2px 6px;line-height:1" >✕</button>';
     h += '</div>';
@@ -4759,6 +4771,70 @@ function renderIPGLoads() {
   container.innerHTML = h;
 }
 
+/* ═══ EDI FILE PREVIEW (view the exact file on screen, no download / no side-effects) ═══ */
+window._ediShowPreview=function(name, wb){
+  try{
+    var ws=wb.Sheets[wb.SheetNames[0]];
+    var raw=XLSX.utils.sheet_to_html(ws,{editable:false});
+    var tbl=(raw.match(/<table[\s\S]*<\/table>/i)||[raw])[0];
+    var old=document.getElementById('_ediPvOverlay'); if(old) old.remove();
+    var ov=document.createElement('div'); ov.id='_ediPvOverlay';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:999999;display:flex;align-items:center;justify-content:center;padding:18px';
+    var card=document.createElement('div');
+    card.style.cssText='background:var(--surface,#fff);color:var(--text,#111);width:920px;max-width:96vw;max-height:90vh;border-radius:10px;box-shadow:0 12px 44px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden';
+    var safe=String(name||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    card.innerHTML=
+      '<div style="padding:12px 16px;border-bottom:1px solid rgba(128,128,128,.3);display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+      +'<strong style="font-size:14px">👁 Preview — '+safe+'</strong>'
+      +'<span style="font-size:11px;opacity:.7;flex:1 1 220px">Exactly what the file contains. Nothing has been saved or marked exported.</span>'
+      +'<button onclick="_ediPvDownload()" style="background:var(--accent,#2563eb);color:#fff;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer;font-size:12px">⬇ Download this file</button>'
+      +'<button onclick="_ediPvClose()" style="background:none;border:1px solid rgba(128,128,128,.5);color:inherit;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:12px">Close</button>'
+      +'</div>'
+      +'<div style="padding:12px 16px;overflow:auto">'+tbl+'</div>';
+    ov.appendChild(card);
+    ov.addEventListener('click',function(e){ if(e.target===ov) _ediPvClose(); });
+    document.body.appendChild(ov);
+    var t=card.querySelector('table');
+    if(t){ t.style.cssText='border-collapse:collapse;font-size:11px;width:100%';
+      card.querySelectorAll('td,th').forEach(function(c){ c.style.cssText='border:1px solid rgba(128,128,128,.35);padding:2px 6px;white-space:nowrap'; }); }
+    window.__ediPvWB=wb; window.__ediPvName=name;
+  }catch(e){ try{console.error(e);}catch(_){ } try{ showAlert('Could not render the preview.','danger'); }catch(_2){} }
+};
+window._ediPvClose=function(){ var o=document.getElementById('_ediPvOverlay'); if(o) o.remove(); };
+window._ediPvDownload=function(){ try{ if(window.__ediPvWB) _dlWB(window.__ediPvWB, window.__ediPvName||'EDI_export.xlsx'); }catch(e){} _ediPvClose(); };
+/* Runs an export function in "preview mode": captures the workbook it would download,
+   and neutralises every side-effect (export stamps, Firebase saves, XDK email, success toast). */
+window._ediPreviewRun=function(exportFn){
+  var g=window, noop=function(){};
+  var keys=['_dlWB','_ediStampLoad','_ediSave','saveEDIExportStamp','_catXdkEmail','showEDIImportFile','_elxEdiSave','_elxEdiStampLoad','showAlert'];
+  var saved={}; keys.forEach(function(k){ saved[k]=g[k]; });
+  var stampKeys=['_ediStamps','_ediTRStamps','_ediDomtarStamps','_ediUPMStamps'];
+  var stampSnap={}; stampKeys.forEach(function(k){ if(g[k]&&typeof g[k]==='object') stampSnap[k]=Object.assign({},g[k]); });
+  var captured=null;
+  g._dlWB=function(wb,name){ captured={wb:wb,name:name}; return true; };
+  ['_ediStampLoad','_ediSave','saveEDIExportStamp','_catXdkEmail','showEDIImportFile','_elxEdiSave','_elxEdiStampLoad'].forEach(function(k){ if(typeof saved[k]==='function') g[k]=noop; });
+  if(typeof saved.showAlert==='function') g.showAlert=function(m,t){ if(t==='success') return; try{ return saved.showAlert(m,t); }catch(e){} };
+  var restore=function(){ keys.forEach(function(k){ if(saved[k]!==undefined) g[k]=saved[k]; }); stampKeys.forEach(function(k){ if(stampSnap[k]!==undefined) g[k]=stampSnap[k]; }); };
+  var fail=function(err){ restore(); try{console.error(err);}catch(_){ } try{ saved.showAlert&&saved.showAlert('Preview could not be built — check the required fields above.','warning'); }catch(_2){} };
+  var finish=function(){ restore(); if(captured&&captured.wb) _ediShowPreview(captured.name,captured.wb);
+    else { try{ saved.showAlert&&saved.showAlert('Nothing to preview — fill in the required fields above first.','warning'); }catch(e){} } };
+  var ret;
+  try{ ret=exportFn(); }catch(e){ return fail(e); }
+  if(ret&&typeof ret.then==='function') ret.then(finish,fail); else finish();
+};
+/* Per-tool preview wrappers (mirror each Export call; unused ones are harmless). */
+window._pvIPG=function(i){ _ediPreviewRun(function(){ return exportIPGLoad(i); }); };
+window._pvCat=function(i){ _ediPreviewRun(function(){ return exportCatalystLoad(i); }); };
+window._pvCatMergeLoad=function(gi,di){ _ediPreviewRun(function(){ return exportCatMergeLoad(gi,di); }); };
+window._pvUPM=function(i){ _ediPreviewRun(function(){ return exportUPMLoad(i); }); };
+window._pvDomtar=function(i){ _ediPreviewRun(function(){ return exportDomtarLoad(i); }); };
+window._pvTR=function(k){ _ediPreviewRun(function(){ return exportSingleTR(k); }); };
+window._pvHBH=function(i){ _ediPreviewRun(function(){ return exportSingleHBH(i); }); };
+window._pvSci=function(k){ _ediPreviewRun(function(){ return exportSingleSci(k); }); };
+window._pvElx=function(i){ _ediPreviewRun(function(){ return _elxExport(i); }); };
+window._pvPisaChild=function(i,po){ _ediPreviewRun(function(){ return _elxExportPisaChild(i,po); }); };
+
+window._dlWB=function(wb,filename,writer){var W=writer||XLSX;try{var buf=W.write(wb,{type:'array',bookType:'xlsx'});var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.rel='noopener';document.body.appendChild(a);a.click();setTimeout(function(){try{URL.revokeObjectURL(a.href);a.remove();}catch(e){}},1500);return true;}catch(e){try{W.writeFile(wb,filename);}catch(_){}return false;}};
 function exportIPGLoad(idx) {
   const load    = _ipgLoads[idx];
   if (!load) return;
@@ -4806,7 +4882,7 @@ function exportIPGLoad(idx) {
   }
   XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
   const fname = 'IPG_Import_' + load.custOrder + '_' + loadId + '.xlsx';
-  XLSX.writeFile(wb, fname);
+  _dlWB(wb, fname);
   showAlert('✓ Exported ' + fname, 'success');
 }
 
@@ -5550,7 +5626,7 @@ async function ipmExport(){
   const fn='IPG_EDI_'+po+'_'+expDate.getFullYear()+String(expDate.getMonth()+1).padStart(2,'0')+String(expDate.getDate()).padStart(2,'0')+'.xlsx';
   try{
     const XS=await ensureXlsxStyle();     // writer that honors the yellow scan-cell fill
-    XS.writeFile(wb,fn);
+    _dlWB(wb, fn, XS);
     ipmStatus('EDI file exported — blank scan cells shaded yellow','var(--accent)');
   }catch(e){
     XLSX.writeFile(wb,fn);                 // fallback: data intact, no shading
@@ -6137,7 +6213,7 @@ function exportCatalystLoad(idx) {
   const safe = String(ship||'CAT').replace(/[^\w\-]/g,'').substring(0,20);
   const rcs  = String(rc||'').replace(/[^\w\-]/g,'').substring(0,15);
   const fname = 'Catalyst_' + (__xdk?'XDK':'Import') + '_' + safe + (rcs?('_'+rcs):'') + '.xlsx';
-  XLSX.writeFile(wb, fname);
+  _dlWB(wb, fname);
   if (__xdk){ _catXdkEmail(rc, [{ orderNo:(load.orderNo||window.__catOrderNo||''), custOrder:M.custOrder||'', consignee:(window.__catConsignee||''), bol:M.receiver||'', delivery:M.invoice||'', lines:load.lines }]); }
   showAlert('\u2713 Exported ' + fname + (__xdk?' \u00b7 XDK email drafted':''), 'success');
 }
@@ -6162,6 +6238,7 @@ function renderCatalystLoads() {
     h += '<div style="font-size:10px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+sub+'</div></div>';
     h += '<div style="font-weight:bold;font-size:13px;white-space:nowrap">'+load.lineCount+' lines'+(load.bundleCount?(' · '+load.bundleCount+' pk'):'')+'</div>';
     h += '<button onclick="toggleEDIDetail(&quot;'+detailId+'&quot;)" style="background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:3px 8px;cursor:pointer;font-size:11px">▼</button>';
+    h += '<button onclick="_pvCat('+i+')" title="Preview on screen (no download)" style="background:none;border:1px solid #0ea5e9;color:#0ea5e9;border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>';
     h += '<button onclick="exportCatalystLoad('+i+')" style="background:#0ea5e9;color:#fff;border:none;border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700">Export</button>';
     h += '<button onclick="deleteCatalystLoad('+i+')" title="Remove load" style="background:none;border:none;cursor:pointer;font-size:14px;color:var(--danger);padding:2px 6px;line-height:1">✕</button></div>';
     h += '<div id="'+detailId+'" style="display:none;overflow-x:auto;max-height:320px;overflow-y:auto"><table style="width:100%;border-collapse:collapse;font-size:10px">';
@@ -6472,7 +6549,7 @@ function renderCatMerge(){
       h+='<td style="padding:3px 6px;text-align:right">'+d.physRolls+'</td>';
       h+='<td style="padding:3px 6px;color:var(--text2);font-size:10px">'+p1+' \u2192 '+(p2||'(needs Outbound)')+'</td>';
       h+='<td style="padding:3px 6px;text-align:center">'+(d.isKg===false?'<button onclick="_catMergeToggleUnit('+gi+','+di+')" title="Click to switch to REG (KG)" style="background:#f59e0b;color:#fff;border:none;border-radius:4px;padding:2px 9px;cursor:pointer;font-size:10px;font-weight:700;letter-spacing:1px">XDK</button>':'<button onclick="_catMergeToggleUnit('+gi+','+di+')" title="Click to switch to XDK (LB)" style="background:none;border:1px solid var(--border);color:var(--text2);border-radius:4px;padding:2px 9px;cursor:pointer;font-size:10px;font-weight:700;letter-spacing:1px">REG</button>')+'</td>';
-      h+='<td style="padding:3px 6px;white-space:nowrap"><button onclick="exportCatMergeLoad('+gi+','+di+')" title="Export just this load as its own file" style="background:none;border:1px solid #0ea5e9;color:#0ea5e9;border-radius:4px;padding:1px 6px;cursor:pointer;font-size:10px;margin-right:4px">\u2b07</button><button onclick="_catMergeDelDelivery('+gi+','+di+')" style="background:none;border:1px solid var(--danger);color:var(--danger);border-radius:4px;padding:1px 6px;cursor:pointer;font-size:10px">\u2715</button></td>';
+      h+='<td style="padding:3px 6px;white-space:nowrap"><button onclick="_pvCatMergeLoad('+gi+','+di+')" title="Preview" style="background:none;border:1px solid #0ea5e9;color:#0ea5e9;border-radius:4px;padding:1px 6px;cursor:pointer;font-size:10px;margin-right:4px">👁</button><button onclick="exportCatMergeLoad('+gi+','+di+')" title="Export just this load as its own file" style="background:none;border:1px solid #0ea5e9;color:#0ea5e9;border-radius:4px;padding:1px 6px;cursor:pointer;font-size:10px;margin-right:4px">\u2b07</button><button onclick="_catMergeDelDelivery('+gi+','+di+')" style="background:none;border:1px solid var(--danger);color:var(--danger);border-radius:4px;padding:1px 6px;cursor:pointer;font-size:10px">\u2715</button></td>';
       h+='</tr>';
       if(d.isKg===false){ h+='<tr><td colspan="11" style="padding:0 6px 8px 6px"><span style="font-size:9px;letter-spacing:1px;font-weight:700;color:#f59e0b">XDK SHIP-TO</span> <input id="catm-consignee-'+gi+'-'+di+'" value="'+String(d.consignee||'').replace(/"/g,'&quot;')+'" oninput="_catMergeSet('+gi+','+di+',\'consignee\',this.value)" placeholder="Final consignee / destination \u2014 name, address, city ST zip (used in the XDK email)" style="'+inp+';width:78%;border-color:#f59e0b"></td></tr>'; }
     });
@@ -6598,7 +6675,7 @@ function exportCatMergeGroup(gi){
     const safe=String(grp.sylBase||'CAT').replace(/[^\w\-]/g,'').substring(0,20);
     const rcs=String(rc||'').replace(/[^\w\-]/g,'').substring(0,15);
     const fname='Catalyst_'+tag+'_'+safe+(rcs?('_'+rcs):'')+'.xlsx';
-    XLSX.writeFile(wb, fname);
+    _dlWB(wb, fname);
     return fname;
   };
 
@@ -6646,7 +6723,7 @@ function _catMergeWrite(nameKey, rc, aoa, tag){
   const safe=String(nameKey||'CAT').replace(/[^\w\-]/g,'').substring(0,24);
   const rcs=String(rc||'').replace(/[^\w\-]/g,'').substring(0,15);
   const fname='Catalyst_'+tag+'_'+safe+(rcs?('_'+rcs):'')+'.xlsx';
-  XLSX.writeFile(wb, fname); return fname;
+  _dlWB(wb, fname); return fname;
 }
 function exportCatMergeLoad(gi, di){
   const grp=_catMergeGroups[gi]; if(!grp) return;
@@ -7213,7 +7290,7 @@ function exportSingleSci(key) {
   const safeName = group.shipment.toString().substring(0,31);
   XLSX.utils.book_append_sheet(wb, ws, safeName);
   const fname = 'EDI_SciGames_' + safeName + '.xlsx';
-  XLSX.writeFile(wb, fname);
+  _dlWB(wb, fname);
   saveEDIExportStamp([safeName]);
   window._ediStamps = window._ediStamps||{};
   window._ediStamps[safeName.replace(/[.#$[\]]/g,'_')] = {exportedAt:Date.now(),exportedBy:state.currentUser||''};
@@ -7397,7 +7474,7 @@ function exportSingleTR(key) {
   const ws = buildEDISheet_TwinRivers(load);
   const safeName = String(load.load).substring(0, 31);
   XLSX.utils.book_append_sheet(wb, ws, safeName);
-  XLSX.writeFile(wb, 'EDI_TwinRivers_' + safeName + '.xlsx');
+  _dlWB(wb, 'EDI_TwinRivers_' + safeName + '.xlsx');
   window._ediTRStamps = window._ediTRStamps || {};
   window._ediTRStamps[key] = { exportedAt: Date.now(), exportedBy: state.currentUser || '' };
   showAlert('✓ Exported EDI_TwinRivers_' + safeName + '.xlsx', 'success');
@@ -7931,6 +8008,7 @@ function renderUPMSection(){
           +unitToggles
           +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+_upmHdrInput(idx,'po','PO # (UPM Ref)',H.poNum)+_upmHdrInput(idx,'truck','Truck #',H.truck)+_upmHdrInput(idx,'recv','Receiver',H.receiver)+'</div>'
           +'<div style="text-align:right;white-space:nowrap"><div style="font-weight:bold;color:'+G+';font-size:13px">'+load.rows.length+'</div><div style="font-size:10px;color:var(--text2)">rolls · '+skuN+' SKU</div></div>'
+          +'<button onclick="_pvUPM('+idx+')" title="Preview on screen (no download)" style="background:none;border:1px solid '+G+';color:'+G+';border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>'
           +'<button onclick="exportUPMLoad('+idx+')" style="background:'+G+';color:#fff;border:none;border-radius:5px;padding:4px 12px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">Export</button>'
           +'<button onclick="deleteUPMLoad('+idx+')" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;padding:2px 4px" title="Remove load">✕</button>'
           +'<button id="'+detailId+'-btn" onclick="toggleEDIDetail(&quot;'+detailId+'&quot;)" style="background:none;border:1px solid var(--border);border-radius:4px;color:var(--text2);cursor:pointer;font-size:11px;padding:2px 8px">▼</button>'
@@ -8243,6 +8321,7 @@ function renderDomtarSection(){
           +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+_domtarHdrInput(idx,'receiver','Receiver',H.receiver)+_domtarHdrInput(idx,'po','PO # (Order+Vehicle)',H.po)+_domtarHdrInput(idx,'invoice','Invoice # (BOL)',H.invoice)+_domtarHdrInput(idx,'truck','Truck #',H.truck)+'</div>'
           +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">'+skuBlocks+'</div>'
           +'<div style="text-align:right;white-space:nowrap"><div style="font-weight:bold;color:'+G+';font-size:13px">'+load.rollCount+'</div><div style="font-size:10px;color:var(--text2)">rolls · '+load.packCount+' packs</div></div>'
+          +'<button onclick="_pvDomtar('+idx+')" title="Preview on screen (no download)" style="background:none;border:1px solid '+G+';color:'+G+';border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>'
           +'<button onclick="exportDomtarLoad('+idx+')" style="background:'+G+';color:#fff;border:none;border-radius:5px;padding:4px 12px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">Export</button>'
           +'<button onclick="deleteDomtarLoad('+idx+')" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;padding:2px 4px" title="Remove load">✕</button>'
           +'<button id="'+detailId+'-btn" onclick="toggleEDIDetail(&quot;'+detailId+'&quot;)" style="background:none;border:1px solid var(--border);border-radius:4px;color:var(--text2);cursor:pointer;font-size:11px;padding:2px 8px">▼</button>'
@@ -8329,7 +8408,7 @@ function exportDomtarLoad(idx){
   for (let ri = 8; ri < aoa.length; ri++){ const ref = XLSX.utils.encode_cell({ r:ri, c:11 }); if (ws[ref] && ws[ref].v){ ws[ref].t='n'; ws[ref].z='m/d/yy'; } }
   const safeName = String(receiver||'DOMTAR').replace(/[^\w\-]/g,'').substring(0,31) || 'DOMTAR';
   XLSX.utils.book_append_sheet(wb, ws, safeName);
-  XLSX.writeFile(wb, 'EDI_DOMTAR_' + safeName + '.xlsx');
+  _dlWB(wb, 'EDI_DOMTAR_' + safeName + '.xlsx');
   window._ediDomtarStamps = window._ediDomtarStamps || {};
   _ediStampLoad(load);
   window._ediDomtarStamps[load._id] = { exportedAt: Date.now(), exportedBy: (state.currentUser || '') };
@@ -8364,7 +8443,7 @@ function exportUPMLoad(idx){
   for (let ri = 8; ri < aoa.length; ri++){ const ref = XLSX.utils.encode_cell({ r:ri, c:11 }); if (ws[ref] && ws[ref].v){ ws[ref].t='n'; ws[ref].z='m/d/yyyy'; } }
   const safeName = String(poNum).replace(/[^\w\-]/g,'').substring(0,31) || 'UPM';
   XLSX.utils.book_append_sheet(wb, ws, safeName);
-  XLSX.writeFile(wb, 'EDI_UPM_' + safeName + '.xlsx');
+  _dlWB(wb, 'EDI_UPM_' + safeName + '.xlsx');
   window._ediUPMStamps = window._ediUPMStamps || {};
   _ediStampLoad(load);
   window._ediUPMStamps[load._id] = { exportedAt: Date.now(), exportedBy: state.currentUser || '' };
@@ -8415,6 +8494,7 @@ function renderTRSection() {
             <div style="font-size:10px;color:var(--text2)">${ld.rollCount} rolls → ${ld.packCount} packs</div>
             ${stampStr}
           </div>
+          <button onclick="_pvTR(&quot;${key}&quot;)" title="Preview on screen (no download)" style="background:none;border:1px solid var(--accent2);color:var(--accent2);border-radius:5px;padding:4px 10px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>
           <button onclick="exportSingleTR(&quot;${key}&quot;)" style="background:var(--accent2);color:#fff;border:none;border-radius:5px;padding:4px 12px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">Export</button>
           <button onclick="deleteTRLoad(&quot;${key}&quot;)" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;padding:2px 4px" title="Remove load">✕</button>
           <button id="${detailId}-btn" onclick="toggleEDIDetail(&quot;${detailId}&quot;)" style="background:none;border:1px solid var(--border);border-radius:4px;color:var(--text2);cursor:pointer;font-size:11px;padding:2px 8px">▼</button>
@@ -8464,7 +8544,7 @@ function exportSingleHBH(idx) {
   const safeName = load.sheetName.toString().substring(0,31);
   XLSX.utils.book_append_sheet(wb, ws, safeName);
   const fname = 'EDI_HBH_' + safeName + '.xlsx';
-  XLSX.writeFile(wb, fname);
+  _dlWB(wb, fname);
   saveEDIExportStamp([safeName]);
   window._ediStamps = window._ediStamps||{};
   window._ediStamps[safeName.replace(/[.#$[\]]/g,'_')] = {exportedAt:Date.now(),exportedBy:state.currentUser||''};
@@ -8508,7 +8588,7 @@ function exportEDIFile() {
   const ts = d.getFullYear().toString().slice(2) +
     String(d.getMonth()+1).padStart(2,'0') + String(d.getDate()).padStart(2,'0');
   const fname = 'EDI_Import_' + ts + '.xlsx';
-  XLSX.writeFile(wb, fname);
+  _dlWB(wb, fname);
   // Save export timestamps
   saveEDIExportStamp(exportedKeys);
   window._ediStamps = window._ediStamps || {};
@@ -11705,7 +11785,7 @@ function nxExport(){
   const wb=XLSX.utils.book_new();
   wb.SheetNames.push('Sheet1'); wb.Sheets['Sheet1']=ws;
   const po=nxGv('nx-po').trim()||'NEXUS';
-  XLSX.writeFile(wb,`Nexus_EDI_${po}_${expDate.getFullYear()}${String(expDate.getMonth()+1).padStart(2,'0')}${String(expDate.getDate()).padStart(2,'0')}.xlsx`);
+  _dlWB(wb,`Nexus_EDI_${po}_${expDate.getFullYear()}${String(expDate.getMonth()+1).padStart(2,'0')}${String(expDate.getDate()).padStart(2,'0')}.xlsx`);
   nxStatus('EDI file exported','var(--accent2)');
 }
 // =================== END NEXUS CIRCULAR ===================
@@ -13060,7 +13140,7 @@ function _elxExport(idx){
   for(let k=0;k<load.rows.length;k++){ const ref=XLSX.utils.encode_cell({r:8+k,c:11}); if(ws[ref]){ ws[ref].t='n'; ws[ref].z='m/d/yy'; } }
   const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
   const fnid = load.po || load.order || 'export';
-  XLSX.writeFile(wb, 'EDI_Electrolit_'+fnid+'.xlsx');
+  _dlWB(wb, 'EDI_Electrolit_'+fnid+'.xlsx');
   showAlert('✓ Exported EDI_Electrolit_'+fnid+'.xlsx — '+load.rows.length+' lines','success');
 }
 // ── Electrolit screen + render ────────────────────────────────────────────────
@@ -13339,6 +13419,14 @@ function showElxEdi(){
       </div>
       <input type="file" id="lar-file-input" accept=".pdf" style="display:none" onchange="_larImport(event)">
     </div>
+    <div class="ticket-form" style="margin-bottom:14px;border:1px solid var(--accent)">
+      <div style="font-size:12px;font-weight:bold;letter-spacing:1px;color:var(--accent);margin-bottom:6px">📄 PISA LISTA DE EMPAQUE — Packing List (text PDF · no scan)</div>
+      <div id="pisa-drop" ondragover="event.preventDefault();this.style.borderColor='#2e7d32'" ondragleave="this.style.borderColor=''" ondrop="event.preventDefault();this.style.borderColor='';_elxPisaImport({target:{files:event.dataTransfer.files}})" onclick="document.getElementById('pisa-file-input').click()"
+           style="border:1.5px dashed var(--border);border-radius:6px;padding:12px;text-align:center;color:var(--text2);cursor:pointer;font-size:12px">
+        Drop or click to import the PISA / Rehidratación Total packing list PDF — one Del Bravo load, then verify &amp; Split by PO
+      </div>
+      <input type="file" id="pisa-file-input" accept=".pdf" style="display:none" onchange="_elxPisaImport(event)">
+    </div>
     <div style="display:flex;justify-content:flex-end;margin-bottom:10px">
       <button onclick="showElxManual()" title="Build a manual Electrolit inbound receipt from the SKU master" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 16px;cursor:pointer;font-size:12px;font-weight:700;margin-right:8px">📥 Manual Inbound</button><button onclick="_elxNewOrder()" title="Add a blank order to fill in manually (same fields as a dragged PDF)" style="background:#2e7d32;color:#fff;border:none;border-radius:6px;padding:7px 16px;cursor:pointer;font-size:12px;font-weight:700">+ New Order</button>
     </div>
@@ -13443,6 +13531,7 @@ function renderElxLoads(){
   const G='#2e7d32';
   const loadsHtml = loads.map(function(load, idx){
     if(load.source==='delbravo') return _elxRenderDelBravo(idx, load);
+    if(load.source==='pisa') return _elxRenderPisa(idx, load);
     const rows = load.rows || [];
     const detailId = 'elx-detail-'+idx;
     const unknown = rows.filter(function(r){return r.unknownSku;}).length;
@@ -13478,6 +13567,7 @@ function renderElxLoads(){
         +'<div style="flex:1;min-width:12px"></div>'
         +'<div style="text-align:right;white-space:nowrap;width:72px;flex:none"><div id="elx-hdrpcs-'+idx+'" style="font-weight:bold;color:'+G+';font-size:13px">'+totPcs+'</div><div style="font-size:10px;color:var(--text2)">pcs</div></div>'
         +'<button onclick="_elxAddRow('+idx+')" title="Add a blank line to this load" style="background:none;border:1.5px solid '+G+';color:'+G+';border-radius:5px;padding:5px 12px;cursor:pointer;font-size:11px;font-weight:700">+ Add Line</button>'
+        +'<button onclick="_pvElx('+idx+')" title="Preview on screen (no download)" style="background:none;border:1px solid '+G+';color:'+G+';border-radius:5px;padding:5px 14px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>'
         +'<button onclick="_elxExport('+idx+')" style="background:'+G+';color:#fff;border:none;border-radius:5px;padding:5px 14px;cursor:pointer;font-size:11px;font-weight:700">Export</button>'
         +'<button onclick="_elxDeleteLoad('+idx+')" title="Remove load" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;padding:2px 4px">✕</button>'
         +'<button id="'+detailId+'-btn" onclick="_elxToggleEDIDetail(&quot;'+detailId+'&quot;)" style="background:none;border:1px solid var(--border);border-radius:4px;color:var(--text2);cursor:pointer;font-size:11px;padding:2px 8px">▼</button>'
@@ -13572,6 +13662,200 @@ function _elxDelBravoParse(lines){
   return { order:order, truck:truck, palletQty:palletQty, items:items };
 }
 // Build the editable staging load (one row per BOL line; NOT yet exploded).
+
+// ═══ PISA "LISTA DE EMPAQUE" packing-slip reader (TEXT PDF) → PARENT inbound w/ PO children ═══
+// Rehidratación Total / PISA packing lists are TEXT PDFs, read via the PDF text layer
+// (ediExtractPdfLines) — NO OCR. One packing list = one PARENT inbound (the trailer): shared
+// Receiver + Equipment (trailer / seal). Inside it, each PO / invoice is a CHILD load with its
+// own pallets. Each child exports its own EDI file; the parent can export them all at once.
+// Pallets explode from boxes ÷ cases-per-pallet (master), and each lot decodes its exp via the batch legend.
+function _elxPisaParse(lines){
+  var arr=(lines||[]).map(String), blob=arr.join('\n');
+  function f(re){ var m=blob.match(re); return m?m[1].trim():''; }
+  var truck=f(/TRUCK\s*#\s*([A-Za-z0-9 ]+?)\s*(?:\n|SELLO|$)/i);
+  var seal=f(/SELLO\s*\/\s*SEAL\s+([A-Z0-9, ]+?)\s*(?:\n|DT\b|$)/i);
+  var receiver=f(/GOODS FOR[\s\S]{0,80}?\b\d{6,}\s*-\s*([A-Za-z][A-Za-z0-9 .,&'-]+?)\s*(?:\n|$)/i);
+  var palletQty=parseInt(f(/No\.?\s*Skids\s*(\d+)/i)||'0',10)||0;
+  var items=[];
+  arr.forEach(function(l){
+    var skm=l.match(/\b(40\d{5})\b/); if(!skm) return;                 // 7-digit Electrolit item code
+    var rng=l.match(/^\s*(\d+)(?:\s*-\s*(\d+))?\b/); if(!rng) return;   // leading pallet range "1-9" / "81"
+    var start=parseInt(rng[1],10), end=rng[2]?parseInt(rng[2],10):start, pallets=(end>=start)?(end-start+1):1;
+    var before=l.slice(0, l.indexOf(skm[1])), nums=before.match(/\d[\d,]*/g)||[];
+    var cases=nums.length?Math.round(parseFloat(nums[nums.length-1].replace(/,/g,''))||0):0;  // Boxes = cases
+    var lot=(l.match(/\b([A-Z]{1,3}\d{2}[A-Z]\d{3,5}[A-Z]?)\b/)||[])[1]||'';                    // Lote e.g. RT26S1218
+    var invm=l.match(/\b(\d{8})\b/g), inv=invm?invm[invm.length-1]:'';                          // Invoice e.g. 60044970
+    var snap=(typeof _elxSnapSku==='function')?_elxSnapSku(skm[1]):{sku:skm[1],unknown:!(typeof _elxMaster==='function'&&_elxMaster(skm[1]))};
+    items.push({ sku:snap.sku, unknownSku:snap.unknown, lot:lot, inv:inv, cases:cases, exp:'', pallets:pallets });
+  });
+  return { receiver:receiver, truck:truck, seal:seal, palletQty:palletQty, items:items };
+}
+function _elxPisaIsDoc(lines){ var b=(lines||[]).join(' ').toUpperCase(); return /LISTA DE EMPAQUE/.test(b) || /PACKAGE\s*\/\s*WEIGHT-?LIST/.test(b); }
+// Bridge the small naming gap between 6049 (_ediSave/showEdi/_ediStampLoad) and the 6021 port.
+function _elxPisaSave(){ return (typeof _elxEdiSave==='function'?_elxEdiSave:_ediSave)(); }
+function _elxPisaShow(){ return (typeof showElxEdi==='function'?showElxEdi:showEdi)(); }
+function _elxPisaStamp(l){ try{ return (typeof _elxEdiStampLoad==='function'?_elxEdiStampLoad:_ediStampLoad)(l); }catch(e){ return l; } }
+// Build the per-pallet rows (one row per pallet) for the whole shipment, each tagged with its PO.
+function _elxScaleW(w, factor){ if(w===''||w==null) return ''; var v=(parseFloat(w)||0)*factor; return Math.round(v*1000)/1000; }
+// Per-pallet case counts for one line, PARTIAL-PALLET aware.
+// When P (the "No" pallet-range count) is supplied it is AUTHORITATIVE (PISA packing list):
+// the line's boxes are spread across exactly P pallets, a leftover becoming its own smaller pallet.
+// Without P the count is derived from boxes / cases-per-pallet (Del Bravo), remainder = a partial pallet.
+function _elxPalletCases(N, cpp, P){
+  N=Math.max(0, Math.round(N||0)); cpp=Math.max(0, cpp||0); var a=[], i;
+  if(P){ P=P||1;
+    if(P<=1){ a.push(N); return a; }
+    if(N % P === 0){ for(i=0;i<P;i++) a.push(N/P); return a; }
+    if(cpp>0){ var nf=Math.floor(N/cpp), rm=N-nf*cpp;
+      if(rm>0 && nf+1===P){ for(i=0;i<nf;i++) a.push(cpp); a.push(rm); return a; }
+      if(rm===0 && nf===P){ for(i=0;i<P;i++) a.push(cpp); return a; } }
+    var base=Math.floor(N/P), r=N-base*P; for(i=0;i<P;i++) a.push(base+(i<r?1:0)); return a;
+  }
+  if(cpp>0 && N>0){ var full=Math.floor(N/cpp), rem=N-full*cpp;
+    for(i=0;i<full;i++) a.push(cpp); if(rem>0) a.push(rem); return a.length?a:[N]; }
+  return N>0?[N]:[];
+}
+function _elxPisaRows(parsed){
+  var rows=[];
+  (parsed.items||[]).forEach(function(it){
+    var m=(typeof _elxMaster==='function')?_elxMaster(it.sku):null;
+    var cpp=(m&&m[3]!=null)?m[3]:0, pid=(m&&m[0])?m[0]:'', netF=(m&&m[1]!=null)?m[1]:'', grossF=(m&&m[2]!=null)?m[2]:'';
+    var P=it.pallets||1;                              // pallet COUNT from the "No" range (authoritative)
+    var per=_elxPalletCases(it.cases||0, cpp, P);     // per-pallet cases, partial-pallet aware
+    if(!per.length) per=[0];
+    per.forEach(function(boxes){
+      var factor=(cpp>0&&boxes)?(boxes/cpp):1;         // scale per-pallet weights for partial pallets
+      var row={ sku:it.sku, productId:pid, lot:it.lot, po:it.inv, pcs:(boxes||(cpp||'')),
+                net:_elxScaleW(netF, factor), gross:_elxScaleW(grossF, factor), unknownSku:it.unknownSku };
+      if(typeof _elxStampExp==='function') _elxStampExp(row);
+      rows.push(row);
+    });
+  });
+  return rows;
+}
+function _elxPisaImport(ev){
+  var f=ev&&ev.target&&ev.target.files&&ev.target.files[0]; if(ev&&ev.target) ev.target.value='';
+  if(!f) return;
+  try{ showAlert('Reading packing list '+f.name+'…','info'); }catch(e){}
+  var reader=new FileReader();
+  reader.onload=function(e){
+    Promise.resolve(ediExtractPdfLines(e.target.result)).then(function(lines){
+      if(!_elxPisaIsDoc(lines)){ showAlert('That PDF does not look like a PISA Lista de Empaque packing list.','warning'); return; }
+      var parsed=_elxPisaParse(lines);
+      var rows=_elxPisaRows(parsed);
+      if(!rows.length){ showAlert('No pallet rows found in the packing list PDF.','danger'); return; }
+      var pos={}; rows.forEach(function(r){ if(r.po) pos[r.po]=1; });
+      var load={ source:'pisa', createdAt:Date.now(), order:'', palletQty:parsed.palletQty,
+        header:{ receiver:parsed.receiver||'', truck:parsed.truck||'', seal:parsed.seal||'' }, rows:rows };
+      _elxPisaStamp(load);
+      window._elxLoads=window._elxLoads||[]; window._elxLoads.push(load);
+      _elxPisaSave(); _elxPisaShow();
+      try{ showAlert('✓ Packing list '+f.name+' read — 1 inbound (Trailer '+(parsed.truck||'?')+') · '+Object.keys(pos).length+' PO child load(s) · '+rows.length+' pallets.','success'); }catch(e2){}
+    }).catch(function(err){ try{console.error(err);}catch(_){ } try{ showAlert('Could not read the packing list PDF — '+((err&&err.message)||err),'danger'); }catch(_2){} });
+  };
+  reader.onerror=function(){ try{ showAlert('Could not read the file.','danger'); }catch(e){} };
+  reader.readAsArrayBuffer(f);
+}
+// ── PISA parent/child rendering ──────────────────────────────────────────────
+function _pisaToggle(id){ var e=document.getElementById(id); if(e) e.style.display=(e.style.display==='none'||!e.style.display)?'block':'none'; }
+function _elxPisaSetHdr(idx,key,val){ var l=(window._elxLoads||[])[idx]; if(!l) return; l.header=l.header||{}; l.header[key]=val; try{_elxPisaSave();}catch(e){} }
+function _pisaField(idx,key,label,val){
+  return '<div style="flex:1;min-width:150px"><div style="font-size:9px;color:var(--text2);text-transform:uppercase;letter-spacing:1px;margin-bottom:3px">'+label+'</div>'
+    +'<input value="'+String(val||'').replace(/"/g,'&quot;')+'" oninput="_elxPisaSetHdr('+idx+',\''+key+'\',this.value)" '
+    +'style="width:100%;box-sizing:border-box;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:5px 8px;color:var(--text);font-family:var(--font);font-size:12px;outline:none"></div>';
+}
+function _pisaSerToDate(s){ if(!s) return ''; var d=new Date((s-25569)*86400000); return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+'/'+d.getUTCFullYear(); }
+function _elxRenderPisa(idx, load){
+  var G='#2e7d32', rows=load.rows||[], H=load.header||{};
+  var byPo={}, order=[];
+  rows.forEach(function(r){ var p=r.po||'(no PO)'; if(!(p in byPo)){ byPo[p]=[]; order.push(p); } byPo[p].push(r); });
+  var h='<div style="border:1px solid '+G+';border-radius:8px;margin-bottom:12px;overflow:hidden">';
+  h+='<div style="background:rgba(46,125,50,0.08);padding:10px 14px;border-bottom:1px solid '+G+'">';
+  h+='<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">';
+  h+='<div style="font-weight:bold;color:'+G+';font-size:14px;white-space:nowrap">📦 Inbound · Trailer '+(String(H.truck||'—').replace(/</g,'&lt;'))+'</div>';
+  h+='<span style="font-size:11px;color:var(--text2)">'+order.length+' PO'+(order.length!==1?'s':'')+' · '+rows.length+' pallets</span>';
+  h+='<div style="flex:1"></div>';
+  h+='<button onclick="_elxExportPisaAll('+idx+')" title="Export an EDI file for every PO at once" style="background:'+G+';color:#fff;border:none;border-radius:5px;padding:6px 14px;cursor:pointer;font-size:11px;font-weight:700">⬇ Export All POs</button>';
+  h+='<button onclick="_elxDeletePisa('+idx+')" title="Remove this inbound" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;line-height:1">✕</button>';
+  h+='</div>';
+  h+='<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">'+_pisaField(idx,'receiver','Receiver',H.receiver)+_pisaField(idx,'truck','Trailer / Equipment',H.truck)+_pisaField(idx,'seal','Seal',H.seal)+_pisaField(idx,'invoice','Invoice #',H.invoice)+'</div>';
+  h+='</div><div style="padding:8px 10px">';
+  order.forEach(function(po){
+    var prs=byPo[po], cid='pisa-'+idx+'-'+String(po).replace(/[^a-z0-9]/gi,'_');
+    var skus=[...new Set(prs.map(function(r){return r.sku;}))];
+    h+='<div style="border:1px solid var(--border);border-radius:6px;margin-bottom:6px;overflow:hidden">';
+    h+='<div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--surface2)">';
+    h+='<span style="font-weight:bold;color:var(--accent)">PO '+String(po).replace(/</g,'&lt;')+'</span>';
+    h+='<span style="font-size:11px;color:var(--text2)">'+prs.length+' pallets · '+skus.join(', ')+'</span>';
+    h+='<div style="flex:1"></div>';
+    h+='<button onclick="_pisaToggle(\''+cid+'\')" style="background:none;border:1px solid var(--border);border-radius:5px;padding:4px 10px;cursor:pointer;font-size:10px;color:var(--text)">Lines</button>';
+    h+='<button onclick="_pvPisaChild('+idx+',\''+po+'\')" title="Preview on screen (no download)" style="background:none;border:1px solid '+G+';color:'+G+';border-radius:5px;padding:5px 12px;cursor:pointer;font-size:11px;font-weight:700;margin-right:4px">👁 Preview</button>';
+    h+='<button onclick="_elxExportPisaChild('+idx+',\''+po+'\')" title="Export this PO\'s EDI file" style="background:'+G+';color:#fff;border:none;border-radius:5px;padding:5px 12px;cursor:pointer;font-size:11px;font-weight:700">Export</button>';
+    h+='</div>';
+    h+='<div id="'+cid+'" style="display:none;padding:6px 10px">';
+    h+='<table class="data-table" style="width:100%;font-size:11px"><thead><tr><th style="text-align:left">SKU</th><th style="text-align:left">Product</th><th style="text-align:left">Lot</th><th style="text-align:right">Pallets</th><th style="text-align:left">Exp</th></tr></thead><tbody>';
+    var g2={}, o2=[];
+    prs.forEach(function(r){ var k=r.sku+'|'+r.lot; if(!(k in g2)){ g2[k]={sku:r.sku,productId:r.productId,lot:r.lot,n:0,exp:r.expSerial}; o2.push(k); } g2[k].n++; });
+    o2.forEach(function(k){ var e=g2[k]; h+='<tr><td>'+e.sku+'</td><td style="font-size:10px">'+(String(e.productId||'').replace(/</g,'&lt;'))+'</td><td>'+(e.lot||'')+'</td><td style="text-align:right">'+e.n+'</td><td>'+_pisaSerToDate(e.exp)+'</td></tr>'; });
+    h+='</tbody></table></div></div>';
+  });
+  h+='</div></div>';
+  return h;
+}
+// Build one PO's export worksheet (shared by single-PO export and the zip-all export).
+function _elxPisaFileName(load, po){ var eq=String((load&&load.header&&load.header.truck)||'').replace(/[^A-Za-z0-9]+/g,''); return 'EDI_Electrolit_'+(eq?eq+'_':'')+po+'.xlsx'; }
+function _elxPisaChildWs(load, po){
+  var rows=(load.rows||[]).filter(function(r){ return String(r.po)===String(po); });
+  if(!rows.length) return null;
+  var H=load.header||{};
+  var sub={ po:po, order:'', header:{ receiver:H.receiver||'', invoice:(H.invoice||po), truck:H.truck||'' }, rows:rows };
+  var now=new Date(); var serial=Math.round(Date.UTC(now.getFullYear(),now.getMonth(),now.getDate())/86400000)+25569;
+  var aoa=_elxExportAoa(sub, serial);
+  var ws=XLSX.utils.aoa_to_sheet(aoa);
+  for(var k=0;k<rows.length;k++){ var ref=XLSX.utils.encode_cell({r:8+k,c:11}); if(ws[ref]){ ws[ref].t='n'; ws[ref].z='m/d/yy'; } }
+  return { ws:ws, rows:rows.length };
+}
+function _elxExportPisaChild(idx, po){
+  var load=(window._elxLoads||[])[idx]; if(!load) return;
+  var r=_elxPisaChildWs(load, po); if(!r){ showAlert('No lines for PO '+po+'.','warning'); return; }
+  var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, r.ws, 'Sheet1');
+  _dlWB(wb, _elxPisaFileName(load, po));   // single file → straight to Downloads (no Save As unless the browser is set to ask)
+  try{ showAlert('✓ Exported EDI_Electrolit_'+po+'.xlsx — '+r.rows+' lines','success'); }catch(e){}
+}
+function _ensureJsZip(){
+  if(window.JSZip) return Promise.resolve(window.JSZip);
+  return new Promise(function(res,rej){ var s=document.createElement('script'); s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'; s.onload=function(){ res(window.JSZip); }; s.onerror=function(){ rej(new Error('zip library did not load')); }; document.head.appendChild(s); });
+}
+// Export EVERY PO at once as ONE download: a single .zip holding the separate per-PO EDI files.
+// One download = at most one prompt (and none if the browser isn't set to ask), instead of six.
+function _elxExportPisaAll(idx){
+  var load=(window._elxLoads||[])[idx]; if(!load) return;
+  var pos=[]; (load.rows||[]).forEach(function(r){ var p=String(r.po||''); if(p && pos.indexOf(p)<0) pos.push(p); });
+  if(!pos.length){ showAlert('No POs to export.','warning'); return; }
+  try{ showAlert('Packaging '+pos.length+' PO EDI file(s) into one download…','info'); }catch(e){}
+  _ensureJsZip().then(function(JSZip){
+    var zip=new JSZip();
+    pos.forEach(function(po){ var r=_elxPisaChildWs(load, po); if(!r) return; var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, r.ws, 'Sheet1'); var buf=XLSX.write(wb,{type:'array',bookType:'xlsx'}); zip.file(_elxPisaFileName(load, po), buf); });
+    return zip.generateAsync({type:'blob'});
+  }).then(function(blob){
+    var trailer=String((load.header&&load.header.truck)||'ALL').replace(/[^A-Za-z0-9]+/g,'_')||'ALL';
+    var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='EDI_Electrolit_'+trailer+'.zip';
+    document.body.appendChild(a); a.click(); setTimeout(function(){ try{ URL.revokeObjectURL(a.href); a.remove(); }catch(e){} }, 1500);
+    try{ showAlert('✓ Exported '+pos.length+' PO file(s) in EDI_Electrolit_'+trailer+'.zip — one download to your Downloads folder.','success'); }catch(e){}
+  }).catch(function(err){
+    // Zip unavailable (offline CDN etc.) → fall back to separate downloads, staggered.
+    try{console.error(err);}catch(_){ }
+    try{ showAlert('Zip unavailable — downloading the '+pos.length+' files separately instead.','warning'); }catch(_2){}
+    pos.forEach(function(po,i){ setTimeout(function(){ _elxExportPisaChild(idx, po); }, i*500); });
+  });
+}
+      function _elxDeletePisa(idx){
+  var l=(window._elxLoads||[])[idx]; if(!l) return;
+  if(!confirm('Remove this inbound and all '+((l.rows||[]).length)+' pallet lines?')) return;
+  (window._elxLoads||[]).splice(idx,1); _elxPisaSave(); _elxPisaShow();
+}
+// ═══ END PISA PACKING-SLIP READER ═══
+
 function _elxBuildDelBravo(parsed, fileName){
   const rows=(parsed.items||[]).map(function(it){
     const m=_elxMaster(it.sku);
@@ -13651,12 +13935,16 @@ function _elxDelBravoSplit(idx){
     const lines=[];
     groups[p].forEach(function(r){
       const m=_elxMaster(r.sku); const cpp=parseFloat(r.cpp)||(m&&m[3])||0; const ca=parseFloat(r.cases)||0;
-      const n=(cpp&&ca)?Math.round(ca/cpp):0;
-      const line={ sku:r.sku, productId:r.productId||((m&&m[0])?m[0]:''), lot:r.lot,
-        pcs:(cpp||''), net:(r.net===''?'':r.net), gross:(r.gross===''?'':r.gross), expDate:r.expDate||'', unknownSku:!m };
-      _elxStampExp(line);
-      const reps=n>0?n:1;                          // at least one line if cases/master missing
-      for(let k=0;k<reps;k++) lines.push(Object.assign({}, line));
+      const per=_elxPalletCases(ca, cpp);            // full pallets + a partial remainder pallet
+      const baseNet=(r.net===''?'':r.net), baseGross=(r.gross===''?'':r.gross);
+      const emit=function(boxes){
+        const factor=(cpp>0&&boxes)?(boxes/cpp):1;
+        const line={ sku:r.sku, productId:r.productId||((m&&m[0])?m[0]:''), lot:r.lot,
+          pcs:(boxes||(cpp||'')), net:_elxScaleW(baseNet, factor), gross:_elxScaleW(baseGross, factor),
+          expDate:r.expDate||'', unknownSku:!m };
+        _elxStampExp(line); lines.push(line);
+      };
+      if(per.length){ per.forEach(emit); } else { emit(0); }
     });
     return { order:load.order||'', po:(p==='(no PO)'?'':p), multiPo:false, pos:(p==='(no PO)'?[]:[p]),
       header:{ receiver:H.receiver||'', invoice:H.invoice||'', truck:H.truck||'' },
