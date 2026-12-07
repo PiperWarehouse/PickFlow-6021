@@ -677,7 +677,7 @@ function setSyncStatus(s) {
 // ─── AUTO-UPDATE ───────────────────────────────────────────
 // Publishes this build to Firebase; when a newer build is published elsewhere, open
 // clients hard-reload to pick it up (like the Dock Scheduler). BUMP APP_BUILD EVERY RELEASE.
-const APP_BUILD = 171;
+const APP_BUILD = 173;
 const VERSION_PATH = '6021/appVersion';
 // A downloaded copy opened as a local file (file://) is a TEST build. The LIVE app is served
 // over http(s). A test build NEVER publishes its version or auto-reloads, so opening it to
@@ -1068,8 +1068,16 @@ function canUnarchive(){ return userHasPerm('unarchive'); }
 
 // ─── IMPORT ───────────────────────────────────────────────────────────────────
 // Per-file import stamps: who imported each file type and when (shown in the Import Data modal).
-function recordImportStamp(type){
+function recordImportStamp(type, customers){
   const rec = { at: Date.now(), by: (typeof _who==='function'?_who():'') };
+  if (customers){
+    // Record which customers THIS import actually updated. The import replaces all rolls for a
+    // touched customer, so the current inventory count per touched customer = what was just loaded.
+    const set = new Set([...customers].map(custKey));
+    const counts = {};
+    (state.inventory||[]).forEach(r=>{ const k=custKey(r.customer); if(set.has(k)){ const name=((r.customer||'').toString().trim())||'(blank)'; counts[name]=(counts[name]||0)+1; } });
+    rec.custs = counts;
+  }
   state.importStamps = state.importStamps || {};
   state.importStamps[type] = rec;
   if (db) db.ref('6021/importStamps/'+type).set(rec).catch(()=>{});
@@ -1086,7 +1094,13 @@ function importedCustomersHtml(){
   const inv = state.inventory||[]; if(!inv.length) return '';
   const counts={}; inv.forEach(r=>{ const c=((r.customer||'').toString().trim())||'(blank)'; counts[c]=(counts[c]||0)+1; });
   const names=Object.keys(counts).sort();
-  return '<div style="margin-top:5px;font-size:10px;color:var(--text2);line-height:1.5"><span style="color:var(--accent2);font-weight:bold">Loaded for:</span> '+names.map(c=>c+' ('+counts[c].toLocaleString()+')').join(' \u00b7 ')+'</div>';
+  return '<div style="margin-top:5px;font-size:10px;color:var(--text2);line-height:1.5"><span style="color:var(--accent2);font-weight:bold">Currently loaded:</span> '+names.map(c=>c+' ('+counts[c].toLocaleString()+')').join(' \u00b7 ')+'</div>';
+}
+function importUpdatedHtml(){
+  const s=(state.importStamps||{})['inventory']; const c=s&&s.custs;
+  if(!c) return '';
+  const names=Object.keys(c).sort(); if(!names.length) return '';
+  return '<div style="margin-top:4px;font-size:10px;color:var(--text2);line-height:1.5"><span style="color:var(--accent);font-weight:bold">This import updated:</span> '+names.map(n=>n+' ('+Number(c[n]).toLocaleString()+')').join(' \u00b7 ')+'</div>';
 }
 function showImport() {
   const invCount = state.inventory.length;
@@ -1099,7 +1113,7 @@ function showImport() {
         <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
           <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:12px">
             <input type="radio" name="itype" value="inventory" ${invCount?'checked':''} style="margin-top:2px">
-            <div style="flex:1"><div style="font-weight:bold">Customer Inventory File</div><div style="color:var(--text2);font-size:11px">Import one customer file at a time — replaces existing rolls for that customer</div>${ipStampHtml('inventory')}${importedCustomersHtml()}</div>
+            <div style="flex:1"><div style="font-weight:bold">Customer Inventory File</div><div style="color:var(--text2);font-size:11px">Import one customer file at a time — replaces existing rolls for that customer</div>${ipStampHtml('inventory')}${importUpdatedHtml()}${importedCustomersHtml()}</div>
           </label>
           <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:12px">
             <input type="radio" name="itype" value="dir" ${!invCount?'checked':''} style="margin-top:2px">
@@ -1182,7 +1196,7 @@ function handleFileImport(e) {
       commitInventoryFresh6021(_union);
       state.lastImport = Date.now();
       db.ref('6021/lastImport').set(state.lastImport).catch(()=>{});
-      recordImportStamp('inventory');
+      recordImportStamp('inventory', _union);
       updateImportStamp();
       showDashboard();
       return;
@@ -1531,6 +1545,7 @@ function importInventory(wb, filename, batchMode=false) {
   if (!batchMode) {
     // Single file — merge-safe save to Firebase immediately and notify
     commitInventoryFresh6021(incomingCustomers);
+    recordImportStamp('inventory', incomingCustomers);
     db.ref('6021/lastImport').set(state.lastImport).catch(()=>{});
     updateImportStamp();
     showAlert(`✓ ${filename}: ${added} rolls imported for ${[...incomingCustomers].join(', ')}. Total: ${state.inventory.length} rolls.`,'success');
@@ -7243,6 +7258,45 @@ function _sciPackBuildGroup(p){
   };
 }
 
+// Sci Games packing lists are sometimes SCANNED images (no text layer) and are often rotated.
+// OCR fallback: detect orientation on a fast low-res pass, then OCR the chosen orientation at high
+// resolution with single-block page segmentation so the roll-table rows read in column order.
+async function _sciOcrOnce(worker, cv){ try{ const r=await worker.recognize(cv); return (r&&r.data&&r.data.text)||''; }catch(e){ return ''; } }
+async function _sciOcrPdf(buf){
+  const pdfjsLib = await ensurePdfJs();
+  const worker = await _catTimeout(_catEnsureTesseract(), 120000, 'OCR engine load');
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const page = await pdf.getPage(1);
+  const canvasAt = async (rot, scale) => {
+    const vp = page.getViewport({ scale, rotation: rot });
+    const cv = document.createElement('canvas'); cv.width=Math.ceil(vp.width); cv.height=Math.ceil(vp.height);
+    const cx = cv.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,cv.width,cv.height);
+    await page.render({ canvasContext: cx, viewport: vp }).promise; return cv;
+  };
+  const KW=['PACKLIST','DELIVERY','SHIPMENT','CONSIGNOR','WAREHOUSE','VEHICLE','SEAL','SUBTOTAL','ROLL','WESTROCK','SMURFIT','LINEAR','GROSS'];
+  const hits=t=>{ const u=String(t).toUpperCase(); return KW.filter(k=>u.indexOf(k)>=0).length; };
+  // Score all four orientations by header-keyword hits on a fast low-res pass.
+  const scored=[];
+  for (const rot of [0,90,180,270]){ scored.push({ rot, hits: hits(await _sciOcrOnce(worker, await canvasAt(rot,1.4))) }); }
+  scored.sort((a,b)=>b.hits-a.hits);
+  const hasHits = scored.some(s=>s.hits>0);
+  // OCR best-first at high res with single-block segmentation; keep the first orientation whose
+  // text actually PARSES into roll lines — guards against a sideways page that happens to score
+  // keywords (low-res OCR can tie two rotations), without trusting keyword count alone.
+  let best={ lines:[], rolls:-1 };
+  try{
+    try{ await worker.setParameters({ tessedit_pageseg_mode:'6' }); }catch(e){}
+    for (const s of scored){
+      if (hasHits && s.hits===0) continue;                 // skip clearly-wrong orientations
+      const txt=await _sciOcrOnce(worker, await canvasAt(s.rot, 4));
+      const lns=String(txt).split('\n').map(l=>l.trim()).filter(Boolean);
+      let rc=0; try{ rc=_sciPackParse(lns).rolls.length; }catch(e){ rc=0; }
+      if (rc>best.rolls) best={ lines:lns, rolls:rc };
+      if (rc>=1) break;                                     // readable orientation found
+    }
+  } finally { try{ await worker.setParameters({ tessedit_pageseg_mode:'3' }); }catch(e){} }
+  return best.lines;
+}
 function handleSciPackDrop(e){ _sciPackRoute(Array.from((e.dataTransfer&&e.dataTransfer.files)||[])); }
 
 async function _sciPackRoute(files){
@@ -7251,10 +7305,16 @@ async function _sciPackRoute(files){
   showAlert('Sci Games: reading '+pdfs.length+' packing list'+(pdfs.length===1?'':'s')+'…', 'info');
   let built=0;
   for (const f of pdfs){
-    let lines=[];
-    try { lines = await trExtractPdfLines(await f.arrayBuffer()); }
-    catch(err){ showAlert('Sci Games: '+f.name+' — could not read PDF ('+((err&&err.message)||err)+')', 'danger'); continue; }
-    if (!lines || !lines.length){ showAlert('Sci Games: '+f.name+' — no text found (scanned image PDFs are not supported here).', 'danger'); continue; }
+    let lines=[], ocrUsed=false;
+    try { lines = await trExtractPdfLines(await f.arrayBuffer()); } catch(err){ lines=[]; }
+    if (!lines || !lines.length){
+      // Scanned image PDF (no text layer) — OCR fallback with auto-rotation.
+      try {
+        showAlert('Sci Games: '+f.name+' looks scanned — running OCR (first run loads the engine; rotated scans auto-corrected)…','info');
+        lines = await _sciOcrPdf(await f.arrayBuffer()); ocrUsed=true;
+      } catch(err2){ showAlert('Sci Games: '+f.name+' — OCR failed ('+((err2&&err2.message)||err2)+')','danger'); continue; }
+    }
+    if (!lines || !lines.length){ showAlert('Sci Games: '+f.name+' — no readable text even after OCR.','danger'); continue; }
     const parsed = _sciPackParse(lines);
     if (!parsed.rolls.length){ showAlert('Sci Games: '+f.name+' — found no roll lines. (text logged to console)', 'danger'); console.log('[SciPack] lines from '+f.name+':\n'+lines.join('\n')); continue; }
     const grp = _sciPackBuildGroup(parsed);
@@ -7263,7 +7323,7 @@ async function _sciPackRoute(files){
     window._sciPackLoads.push(grp);
     const dirHits = grp.lots.filter(function(l){ return !l.fromPack; }).length;
     built++;
-    showAlert('✓ Sci Games: built '+grp.shipment+' — '+grp.lots.length+' rolls'+(grp.vehicleId?(' · 🚛 '+grp.vehicleId):'')+(dirHits?(' · '+dirHits+' matched to DIR'):' · packing-list only')+'. Verify, then Export.', 'success');
+    showAlert('✓ Sci Games: built '+grp.shipment+' — '+grp.lots.length+' rolls'+(grp.vehicleId?(' · 🚛 '+grp.vehicleId):'')+(dirHits?(' · '+dirHits+' matched to DIR'):' · packing-list only')+'. '+(ocrUsed?'⚠ OCR\'d — verify lots & weights. ':'')+'Verify, then Export.', 'success');
   }
   if (built){ _ediSave(); showEDIImportFile(); }
 }
