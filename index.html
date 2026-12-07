@@ -677,7 +677,7 @@ function setSyncStatus(s) {
 // ─── AUTO-UPDATE ───────────────────────────────────────────
 // Publishes this build to Firebase; when a newer build is published elsewhere, open
 // clients hard-reload to pick it up (like the Dock Scheduler). BUMP APP_BUILD EVERY RELEASE.
-const APP_BUILD = 173;
+const APP_BUILD = 174;
 const VERSION_PATH = '6021/appVersion';
 // A downloaded copy opened as a local file (file://) is a TEST build. The LIVE app is served
 // over http(s). A test build NEVER publishes its version or auto-reloads, so opening it to
@@ -1065,6 +1065,7 @@ function isAdmin() { return state.currentUser&&state.currentUser.role==='admin';
 // permission only when it's checked on their user profile (perms.<key> === true).
 function userHasPerm(key){ return isAdmin() || !!(state.currentUser && state.currentUser.perms && state.currentUser.perms[key]===true); }
 function canUnarchive(){ return userHasPerm('unarchive'); }
+function canClearInventory(){ return userHasPerm('clearInventory'); }
 
 // ─── IMPORT ───────────────────────────────────────────────────────────────────
 // Per-file import stamps: who imported each file type and when (shown in the Import Data modal).
@@ -1123,10 +1124,11 @@ function showImport() {
           <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:12px">
             <input type="radio" name="itype" value="bumap" style="margin-top:2px">
             <div style="flex:1"><div style="font-weight:bold">BU Reference Guide</div><div style="color:var(--text2);font-size:11px">Import BU code → name mapping file (Col 1: code, Col 2: name) — Admin only</div>${ipStampHtml('bumap')}</div>
-          </label>
+          </label>` : ''}
+          ${(isAdmin() || canClearInventory()) ? `
           <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;padding:10px;border:1px solid var(--border);border-radius:6px;font-size:12px">
             <input type="radio" name="itype" value="clear" style="margin-top:2px">
-            <div style="flex:1"><div style="font-weight:bold;color:var(--danger)">Clear All Inventory</div><div style="color:var(--text2);font-size:11px">Remove all inventory and start fresh (keeps tickets) — Admin only</div>${ipStampHtml('clear','Last cleared:')}</div>
+            <div style="flex:1"><div style="font-weight:bold;color:var(--danger)">Clear All Inventory</div><div style="color:var(--text2);font-size:11px">Remove all inventory and start fresh (keeps tickets) — Admin or permitted users</div>${ipStampHtml('clear','Last cleared:')}</div>
           </label>` : ''}
         </div>
         <button class="btn btn-primary" onclick="triggerImport()" style="width:100%">Choose File →</button>
@@ -1137,8 +1139,11 @@ function showImport() {
 
 function triggerImport() {
   state.importMode = document.querySelector('input[name="itype"]:checked').value;
-  if ((state.importMode==='bumap' || state.importMode==='clear') && !isAdmin()) {
-    showAlert('Only admins can perform this action.','warning'); return;
+  if (state.importMode==='bumap' && !isAdmin()) {
+    showAlert('Only admins can import the BU Reference Guide.','warning'); return;
+  }
+  if (state.importMode==='clear' && !canClearInventory()) {
+    showAlert('You do not have permission to clear inventory. Ask an admin to grant it in Manage Users.','warning'); return;
   }
   if (state.importMode==='bumap') {
     closeModal();
@@ -12185,11 +12190,16 @@ function editUserModal(uid) {
   // ── ACCESS PERMISSIONS (granular grants for non-admins; admins always have all) ──
   const _isAdminRole = u.role==='admin';
   const _hasUnarch = _isAdminRole || !!(u.perms && u.perms.unarchive);
+  const _hasClear = _isAdminRole || !!(u.perms && u.perms.clearInventory);
   h += '<div class="form-group" style="margin-top:14px">';
   h += '<label>ACCESS PERMISSIONS</label>';
   h += '<label style="display:flex;align-items:flex-start;gap:8px;font-weight:normal;font-size:12px;cursor:pointer;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">';
   h += '<input type="checkbox" id="eu-unarchive"'+(_hasUnarch?' checked':'')+(_isAdminRole?' disabled':'')+' style="width:15px;height:15px;margin-top:1px;flex-shrink:0">';
   h += '<span>Move archived pick tickets back to <strong>Open</strong>'+(_isAdminRole?' <span style="color:var(--text2)">(admins always allowed)</span>':'')+'</span>';
+  h += '</label>';
+  h += '<label style="display:flex;align-items:flex-start;gap:8px;font-weight:normal;font-size:12px;cursor:pointer;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);margin-top:8px">';
+  h += '<input type="checkbox" id="eu-clearinv"'+(_hasClear?' checked':'')+(_isAdminRole?' disabled':'')+' style="width:15px;height:15px;margin-top:1px;flex-shrink:0">';
+  h += '<span><strong style="color:var(--danger)">Clear All Inventory</strong> (import screen)'+(_isAdminRole?' <span style="color:var(--text2)">(admins always allowed)</span>':'')+'</span>';
   h += '</label></div>';
   h += '<div class="modal-actions">';
   h += '<button class="btn" onclick="showUserManagement()">&#8592; Back</button>';
@@ -12250,6 +12260,8 @@ function saveUserEdit(uid) {
   // fall back to the stored value in that case.
   const _unEl = document.getElementById('eu-unarchive');
   const canUn = newRole==='admin' ? true : (_unEl ? _unEl.checked : !!(u.perms && u.perms.unarchive));
+  const _clEl = document.getElementById('eu-clearinv');
+  const canClear = newRole==='admin' ? true : (_clEl ? _clEl.checked : !!(u.perms && u.perms.clearInventory));
 
   // Show confirmation if password is being changed
   if (pwdChanged) {
@@ -12262,21 +12274,22 @@ function saveUserEdit(uid) {
     h += '<p style="margin:16px 0;font-size:14px">'+msg+'</p>';
     h += '<div class="modal-actions">';
     h += '<button class="btn" data-uid="'+uid+'" onclick="editUserModal(this.dataset.uid)">&#8592; Back</button>';
-    h += '<button class="btn btn-primary" data-uid="'+uid+'" data-role="'+newRole+'" data-pwd="'+(newPwd||'__null__')+'" data-un="'+(canUn?1:0)+'" onclick="confirmSaveUser(this.dataset.uid,this.dataset.role,this.dataset.pwd,this.dataset.un)">Yes, Save</button>';
+    h += '<button class="btn btn-primary" data-uid="'+uid+'" data-role="'+newRole+'" data-pwd="'+(newPwd||'__null__')+'" data-un="'+(canUn?1:0)+'" data-cl="'+(canClear?1:0)+'" onclick="confirmSaveUser(this.dataset.uid,this.dataset.role,this.dataset.pwd,this.dataset.un,this.dataset.cl)">Yes, Save</button>';
     h += '</div></div></div>';
     document.getElementById('modal-container').innerHTML = h;
   } else {
     // No password change — save role + access permissions
-    db.ref('6021/users/'+uid).update({ role:newRole, 'perms/unarchive':canUn })
+    db.ref('6021/users/'+uid).update({ role:newRole, 'perms/unarchive':canUn, 'perms/clearInventory':canClear })
       .then(()=>{ showAlert('✓ User updated.','success'); showUserManagement(); })
       .catch(e=>showAlert('Error: '+e.message,'danger'));
   }
 }
 
-function confirmSaveUser(uid, role, pwdRaw, unRaw) {
+function confirmSaveUser(uid, role, pwdRaw, unRaw, clRaw) {
   const pwd = pwdRaw === '__null__' ? null : pwdRaw;
   const canUn = String(unRaw)==='1';
-  db.ref('6021/users/'+uid).update({ role, password: pwd, 'perms/unarchive':canUn })
+  const canClear = String(clRaw)==='1';
+  db.ref('6021/users/'+uid).update({ role, password: pwd, 'perms/unarchive':canUn, 'perms/clearInventory':canClear })
     .then(()=>{ showAlert('✓ Password saved successfully.','success'); showUserManagement(); })
     .catch(e=>showAlert('Error saving: '+e.message,'danger'));
 }
