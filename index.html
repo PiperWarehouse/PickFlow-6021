@@ -499,7 +499,8 @@ function _ipgIsStarfoam(x){
 var IPG_PALLET_SKUS = {
   '9501015':1,'9506765':1,'9501025':1,'9501011':1,'9545252':1,'9506105':1,
   '9921010':1,'9921015':1,'9511222':1,'9511225':1,'9511221':1,'9511224':1,
-  '9511226':1,'9511220':1,'9511223':1,'9511276':1,'9511585':1,'9511586':1
+  '9511226':1,'9511220':1,'9511223':1,'9511276':1,'9511585':1,'9511586':1,
+  'XPAK5R':1,'XPAK6R':1,'EP14PE':1,'EP13PE':1
 };
 function _ipgIsPalletSku(sku){ var s=String(sku==null?'':sku).trim().toUpperCase(); return !!(s && IPG_PALLET_SKUS[s]===1); }
 
@@ -677,7 +678,7 @@ function setSyncStatus(s) {
 // ─── AUTO-UPDATE ───────────────────────────────────────────
 // Publishes this build to Firebase; when a newer build is published elsewhere, open
 // clients hard-reload to pick it up (like the Dock Scheduler). BUMP APP_BUILD EVERY RELEASE.
-const APP_BUILD = 174;
+const APP_BUILD = 179;
 const VERSION_PATH = '6021/appVersion';
 // A downloaded copy opened as a local file (file://) is a TEST build. The LIVE app is served
 // over http(s). A test build NEVER publishes its version or auto-reloads, so opening it to
@@ -9713,32 +9714,35 @@ function _stagedOrderAllRows(byCust){
   Object.keys(bc).forEach(function(c){ ((bc[c]&&bc[c].rows)||[]).forEach(function(o){ all.push(o); }); });
   return all;
 }
-// Index every outbound load keyed by SKU+Weight. A SKU+Weight is NOT unique — the same
-// SKU at the same rounded weight can appear on several loads (the outbound rows carry no
-// Lot #/Skid ID to join on). So we keep ALL distinct loads (deduped by BL) per key, and
-// let the match step decide: exactly one load → assign it; more than one → it's a conflict
-// (a staged roll can't belong to a Shipped AND a Picked load), flagged for manual resolution.
+// Index outbound loads by ROLL ID — SkidID and Lot # — so a staged roll matches its exact
+// load. SKU+Weight is intentionally NOT used (not unique: many rolls of a SKU share a weight).
+// Each Skid/Lot should map to exactly one load; if the same Skid/Lot appears on more than one
+// BL (a data error) the match step flags it as a conflict for manual resolution.
 function _stagedOrderIndex(byCust){
   byCust=byCust||{};
-  const bySkuWt={}; const all=_stagedOrderAllRows(byCust);
-  all.forEach(function(o){
-    const key=((o.sku||'').toString().trim().toUpperCase())+'|'+Math.round(parseFloat(o.wt)||0);
-    const bl=(o.bl||'').toString().trim();
-    const list = bySkuWt[key] || (bySkuWt[key]=[]);
-    let ex=null; for(let i=0;i<list.length;i++){ if(list[i].bl===bl){ ex=list[i]; break; } }  // one load = one candidate
+  const bySkid={}, byLot={}; let hasSkid=false, hasLot=false; const all=_stagedOrderAllRows(byCust);
+  const addTo=function(map,key,o){ if(!key) return; const list=map[key]||(map[key]=[]); const bl=(o.bl||'').toString().trim();
+    let ex=null; for(let i=0;i<list.length;i++){ if(list[i].bl===bl){ ex=list[i]; break; } }
     if(ex){ if(!ex.status&&o.status) ex.status=o.status; if(!ex.po&&o.po) ex.po=o.po; if(!ex.inv&&o.inv) ex.inv=o.inv; }
-    else list.push({ bl:bl, po:o.po||'', inv:o.inv||'', status:o.status||'' });
+    else list.push({ bl:bl, po:o.po||'', inv:o.inv||'', status:o.status||'' }); };
+  all.forEach(function(o){
+    const sk=(o.skid||'').toString().trim().toUpperCase(); if(sk){ hasSkid=true; addTo(bySkid, sk, o); }
+    const lo=(o.lot||'').toString().trim().toUpperCase();  if(lo){ hasLot=true;  addTo(byLot,  lo, o); }
   });
-  return { bySkuWt:bySkuWt, byCust:byCust, meta:{ customers:Object.keys(byCust).length, lines:all.length } };
+  return { bySkid:bySkid, byLot:byLot, hasSkid:hasSkid, hasLot:hasLot, byCust:byCust, meta:{ customers:Object.keys(byCust).length, lines:all.length } };
 }
-// null = no load matches · {bl,po,inv,status} = exactly one load · {conflict:true,candidates:[…]} = >1 distinct load.
+// Match a staged roll to its outbound load by ROLL ID ONLY — SkidID (preferred), then Lot #.
+// No SKU/Weight matching. null = not on any outbound load · {bl,po,inv,status} = one load ·
+// {conflict:true,candidates:[…]} = the same Skid/Lot on >1 BL (a data error to resolve).
 function _stagedOrderMatch(r){
-  const idx=window._stagedOrderIdx; if(!idx||!idx.bySkuWt) return null;
-  const key=((r.sku||'').toString().trim().toUpperCase())+'|'+Math.round(parseFloat(r.wt)||0);
-  const list=idx.bySkuWt[key]; if(!list||!list.length) return null;
-  const seen={}, distinct=[]; list.forEach(function(c){ if(!seen[c.bl]){ seen[c.bl]=1; distinct.push(c); } });
-  if(distinct.length===1){ const c=distinct[0]; return { bl:c.bl, po:c.po, inv:c.inv, status:c.status }; }
-  return { conflict:true, candidates:distinct };
+  const idx=window._stagedOrderIdx; if(!idx) return null;
+  const resolve=function(list){ if(!list||!list.length) return null;
+    const seen={}, distinct=[]; list.forEach(function(c){ if(!seen[c.bl]){ seen[c.bl]=1; distinct.push(c); } });
+    if(distinct.length===1){ const c=distinct[0]; return { bl:c.bl, po:c.po, inv:c.inv, status:c.status }; }
+    return { conflict:true, candidates:distinct }; };
+  if(idx.hasSkid){ const sk=(r.skid||'').toString().trim().toUpperCase(); if(sk){ const m=resolve(idx.bySkid[sk]); if(m) return m; } }
+  if(idx.hasLot){  const lo=(r.lot||'').toString().trim().toUpperCase();  if(lo){ const m=resolve(idx.byLot[lo]);  if(m) return m; } }
+  return null;
 }
 // One-line description of why a staged roll is flagged (multiple load matches and/or a
 // duplicated Lot #+Skid ID in staging).
@@ -9775,7 +9779,7 @@ function _stagedOrderParseFile(file, cb){
       let hi=-1, hdr=null;
       for(let i=0;i<rows.length;i++){ if((rows[i]||[]).some(function(c){return norm(c)==='outbounds';})){ for(let j=i+1;j<Math.min(i+5,rows.length);j++){ const st=(rows[j]||[]).map(norm); if(st.indexOf('bl')>=0 && st.some(function(x){return x.indexOf('sku')>=0;})){ hi=j; hdr=rows[j]; break; } } break; } }
       if(hi<0){ for(let i=0;i<rows.length;i++){ const st=(rows[i]||[]).map(norm); if(st.indexOf('bl')>=0 && st.some(function(x){return x.indexOf('sku')>=0;}) && st.some(function(x){return x.indexOf('weight')>=0;}) && !st.some(function(x){return x.indexOf('skid')>=0;})){ hi=i; hdr=rows[i]; break; } } }
-      if(hi<0){ cb('No OUTBOUNDS (Shipped/Picked) section in "'+(file.name||'file')+'"'); return; }
+      if(hi<0){ cb('No OUTBOUNDS section in "'+(file.name||'file')+'"'); return; }
       const exact=function(names){ for(const nm of names){ const idx=hdr.findIndex(function(h){return norm(h)===norm(nm);}); if(idx>=0) return idx; } return -1; };
       const has=function(sub){ return hdr.findIndex(function(h){return norm(h).indexOf(sub)>=0;}); };
       const blI=exact(['BL']); let stI=exact(['Order Status','Status']); if(stI<0) stI=has('status');
@@ -9783,14 +9787,23 @@ function _stagedOrderParseFile(file, cb){
       let invI=exact(['Invoice','Invoice #','Invoice No']); if(invI<0) invI=has('invoice');
       let skuI=exact(['SKU','Item']); if(skuI<0) skuI=has('sku');
       let wtI=exact(['Weight','Gross Weight']); if(wtI<0) wtI=has('weight');
-      if(blI<0||skuI<0||wtI<0){ cb('Missing BL, SKU or Weight column in "'+(file.name||'file')+'"'); return; }
+      let skidI=exact(['SkidID','Skid ID','Skid Id','Skid']); if(skidI<0) skidI=has('skid');
+      let lotI=exact(['Batch/Lot','Lot #','Lot','Batch']); if(lotI<0){ lotI=has('lot'); if(lotI<0) lotI=has('batch'); }
+      if(blI<0||skuI<0){ cb('Missing BL or SKU column in "'+(file.name||'file')+'"'); return; }
+      if(skidI<0 && lotI<0){ cb('No Skid ID or Lot # column in the OUTBOUNDS section of "'+(file.name||'file')+'" — rolls are matched by Skid ID or Lot #, so one of those columns is required.'); return; }
       const out=[];
+      // Match ONLY the OUTBOUNDS section. Read rows from the OUTBOUNDS header until the section
+      // ends — the next section's column-header row, or a section label (e.g. PICKED / INBOUNDS).
+      // Every row under OUTBOUNDS is an outbound line, so take them regardless of Order Status;
+      // rows in other sections (Picked / Received) are intentionally left out.
       for(let i=hi+1;i<rows.length;i++){ const r=rows[i]; if(!r) continue;
-        const status=(stI>=0?(r[stI]||''):'').toString().trim(); const su=status.toLowerCase();
-        if(su!=='shipped' && su!=='picked') continue;
-        const sku=(r[skuI]!=null?r[skuI]:'').toString().trim(); const wt=Math.round(parseFloat(r[wtI])||0);
-        if(!sku) continue;
-        out.push({ bl:(blI>=0?(r[blI]||''):'').toString().trim(), po:(poI>=0?(r[poI]||''):'').toString().trim(), inv:(invI>=0?(r[invI]||''):'').toString().trim(), status:status, sku:sku, wt:wt });
+        const cells=(r||[]).map(norm);
+        if(cells.indexOf('bl')>=0 && cells.some(function(x){return x.indexOf('sku')>=0;})) break;   // next section's header row → stop
+        const sku=(skuI>=0&&r[skuI]!=null?r[skuI]:'').toString().trim();
+        if(!sku){ const anyText=(r||[]).some(function(c){return String(c==null?'':c).trim()!=='';}); if(anyText) break; continue; }  // a section label ends OUTBOUNDS; a blank row is skipped
+        const bl=(blI>=0?(r[blI]||''):'').toString().trim(); if(!bl) continue;
+        const status=(stI>=0?(r[stI]||''):'').toString().trim(); const wt=Math.round(parseFloat(r[wtI])||0);
+        out.push({ bl:bl, po:(poI>=0?(r[poI]||''):'').toString().trim(), inv:(invI>=0?(r[invI]||''):'').toString().trim(), status:status, sku:sku, wt:wt, skid:(skidI>=0?(r[skidI]||''):'').toString().trim(), lot:(lotI>=0?(r[lotI]||''):'').toString().trim() });
       }
       cb(null, { cust:cust, at:Date.now(), by:(typeof _who==='function'?_who():''), rows:out });
     }catch(e){ cb('Could not read "'+(file.name||'file')+'": '+e.message); }
@@ -9808,7 +9821,8 @@ function handleStagedOrderFiles(files){
     window._stagedOrderIdx=_stagedOrderIndex(byCust);
     if(db) db.ref('6021/stagedOrderRef').set({ byCust:byCust, at:Date.now(), by:(typeof _who==='function'?_who():'') }).catch(function(){});
     const totalLines=_stagedOrderAllRows(byCust).length, nCust=Object.keys(byCust).length;
-    if(added.length) showAlert('✓ Loaded '+added.join(', ')+' — '+totalLines.toLocaleString()+' Shipped/Picked lines across '+nCust+' customer'+(nCust!==1?'s':'')+'.'+(errs.length?' ('+errs.length+' skipped)':''),'success');
+    if(added.length) showAlert('✓ Loaded '+added.join(', ')+' — '+totalLines.toLocaleString()+' outbound lines across '+nCust+' customer'+(nCust!==1?'s':'')+'.'+(errs.length?' ('+errs.length+' skipped)':''),'success');
+    if(added.length && window._stagedOrderIdx && !window._stagedOrderIdx.hasSkid && !window._stagedOrderIdx.hasLot){ showAlert('⚠ The OUTBOUNDS section has no Skid ID or Lot # column — rolls can only be matched to loads when the outbound export includes Skid ID or Lot #.','warning'); }
     else showAlert('No usable files. '+errs.join(' | '),'danger');
     showStagedInventory();
   };
@@ -9891,7 +9905,7 @@ function showStagedInventory(){
         const g=bls[blk]; const sub=g.reduce(function(s,r){return s+(+r.qty||0);},0);
         const isConflict = blk==='__CONFLICT__';
         if(isConflict){
-          body+='<tr style="background:rgba(214,69,69,0.12)"><td colspan="10" style="font-weight:bold;color:var(--danger);padding:6px 16px 6px 28px">⚠ CONFLICT — RESOLVE · SKU+Weight matched more than one load, or a duplicate Lot #+Skid ID is staged. Not assigned to a load.</td><td style="text-align:right;font-weight:bold;color:var(--danger);white-space:nowrap;padding:6px 16px">'+g.length+' skid'+(g.length!==1?'s':'')+'</td><td style="text-align:right;font-weight:bold;color:var(--danger);white-space:nowrap;padding:6px 16px 6px 28px">'+sub.toLocaleString()+'</td></tr>';
+          body+='<tr style="background:rgba(214,69,69,0.12)"><td colspan="10" style="font-weight:bold;color:var(--danger);padding:6px 16px 6px 28px">⚠ CONFLICT — RESOLVE · The same Lot #/Skid ID is on more than one load, or a duplicate Lot #+Skid ID is staged. Not assigned to a load.</td><td style="text-align:right;font-weight:bold;color:var(--danger);white-space:nowrap;padding:6px 16px">'+g.length+' skid'+(g.length!==1?'s':'')+'</td><td style="text-align:right;font-weight:bold;color:var(--danger);white-space:nowrap;padding:6px 16px 6px 28px">'+sub.toLocaleString()+'</td></tr>';
           g.forEach(function(r){ body+='<tr style="background:rgba(214,69,69,0.05)">'
             +'<td style="color:#3d5ce6">'+r.sku+'</td>'
             +'<td style="color:var(--text2)">'+(r.lot||'—')+'</td>'
@@ -9907,7 +9921,7 @@ function showStagedInventory(){
         const po=[...new Set(g.map(function(r){return r.po;}).filter(Boolean))].join(', ');
         const inv=[...new Set(g.map(function(r){return r.inv;}).filter(Boolean))].join(', ');
         const sts=[...new Set(g.map(function(r){return r.status;}).filter(Boolean))].join(', ');
-        const blLabel = blk ? ('🧾 LOAD / BL '+blk+(sts?' · '+sts.toUpperCase():'')+(po?' · PO '+po:'')+(inv?' · Inv '+inv:'')) : '⚠ No Shipped/Picked load match (feed Order Details)';
+        const blLabel = blk ? ('🧾 LOAD / BL '+blk+(sts?' · '+sts.toUpperCase():'')+(po?' · PO '+po:'')+(inv?' · Load '+inv:'')) : '⚠ No outbound load match (feed Order Details)';
         body+='<tr style="background:var(--surface2)"><td colspan="10" style="font-weight:bold;color:'+(blk?'#1a9e7a':'var(--warning)')+';padding:6px 16px 6px 28px">'+blLabel+'</td><td style="text-align:right;font-weight:bold;color:var(--text2);white-space:nowrap;padding:6px 16px">'+g.length+' skid'+(g.length!==1?'s':'')+'</td><td style="text-align:right;font-weight:bold;color:#1a9e7a;white-space:nowrap;padding:6px 16px 6px 28px">'+sub.toLocaleString()+'</td></tr>';
         g.forEach(function(r){ body+='<tr>'
           +'<td style="color:#3d5ce6">'+r.sku+'</td>'
@@ -9934,7 +9948,7 @@ function showStagedInventory(){
         custList+='<div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text2)">'
           +'<span style="color:#1a9e7a">✓</span>'
           +'<span style="font-weight:bold;color:var(--text)">'+c+'</span>'
-          +'<span>· '+n.toLocaleString()+' Shipped/Picked line'+(n!==1?'s':'')+'</span>'
+          +'<span>· '+n.toLocaleString()+' outbound line'+(n!==1?'s':'')+'</span>'
           +(e.at?'<span>· '+new Date(e.at).toLocaleString():'<span>')+(e.by?' · '+e.by:'')+'</span>'
           +'<button class="btn btn-sm" onclick="removeStagedOrderCust('+JSON.stringify(c).replace(/"/g,'&quot;')+')" style="padding:0 7px;line-height:18px;border-color:var(--danger);color:var(--danger)" title="Remove this customer’s reference">✕</button>'
           +'</div>';
@@ -9942,8 +9956,8 @@ function showStagedInventory(){
       custList+='</div>';
     }
     const dock='<div ondragover="event.preventDefault();this.style.background=&quot;rgba(61,92,230,0.08)&quot;" ondragleave="this.style.background=&quot;&quot;" ondrop="_onStagedDrop(event)" style="border:2px dashed var(--border);border-radius:8px;padding:11px 14px;margin-bottom:14px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;transition:background .15s">'
-      +'<div style="font-size:11px;color:var(--text2);flex:1 1 320px"><span style="font-weight:bold;color:var(--text)">📥 Drop one or more Order Details files here</span> (one per customer) to pull in BL / PO # / Invoice # / Status from Shipped &amp; Picked loads (matched by SKU + Weight). Dropping a file re-loads that customer only.'
-      +(hasRef?'<div style="margin-top:6px;color:#1a9e7a;font-weight:bold">✓ Reference loaded: '+meta.customers.toLocaleString()+' customer'+(meta.customers!==1?'s':'')+' · '+meta.lines.toLocaleString()+' Shipped/Picked line'+(meta.lines!==1?'s':'')+'</div>'+custList:'')
+      +'<div style="font-size:11px;color:var(--text2);flex:1 1 320px"><span style="font-weight:bold;color:var(--text)">📥 Drop one or more Order Details files here</span> (one per customer) to pull in BL / PO # / Invoice # / Status from the OUTBOUNDS section (matched by Skid ID / Lot #). Dropping a file re-loads that customer only.'
+      +(hasRef?'<div style="margin-top:6px;color:#1a9e7a;font-weight:bold">✓ Reference loaded: '+meta.customers.toLocaleString()+' customer'+(meta.customers!==1?'s':'')+' · '+meta.lines.toLocaleString()+' outbound line'+(meta.lines!==1?'s':'')+'</div>'+custList:'')
       +'</div>'
       +'<div style="display:flex;gap:8px">'
       +'<button class="btn btn-sm" onclick="document.getElementById(&quot;staged-order-file&quot;).click()">Choose File(s)</button>'
@@ -9958,7 +9972,7 @@ function showStagedInventory(){
       +'<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="exportStagedInventoryExcel()" style="font-size:11px;background:#3d5ce6;border-color:#3d5ce6;color:#fff">⬇ Export Excel</button></div></div>'
       +dock
       +'<div style="flex:1;min-height:0;overflow:auto;border:1px solid var(--border);border-radius:8px"><table class="sku-table" style="font-size:11px;margin:0"><thead><tr>'
-      +['SKU','LOT','SKID ID','PRODUCT ID 1','PRODUCT ID 2','BL','PO #','INVOICE #','STATUS','DATE STAGED'].map(function(x){return '<th style="position:sticky;top:0;z-index:3;background:var(--surface);box-shadow:inset 0 -1px 0 var(--border);white-space:nowrap;padding:8px 16px">'+x+'</th>';}).join('')
+      +['SKU','LOT','SKID ID','PRODUCT ID 1','PRODUCT ID 2','BL','PO #','LOAD ID','STATUS','DATE STAGED'].map(function(x){return '<th style="position:sticky;top:0;z-index:3;background:var(--surface);box-shadow:inset 0 -1px 0 var(--border);white-space:nowrap;padding:8px 16px">'+x+'</th>';}).join('')
       +'<th style="position:sticky;top:0;z-index:3;background:var(--surface);box-shadow:inset 0 -1px 0 var(--border);text-align:right;white-space:nowrap;padding:8px 16px 8px 28px">QTY</th>'
       +'</tr></thead><tbody>'
       +(rows.length? body : '<tr><td colspan="11" style="text-align:center;color:var(--text2);padding:20px">No inventory is currently staged in -00 bins.</td></tr>')
@@ -9975,7 +9989,7 @@ function exportStagedInventoryExcel(){
   const rows=_stagedRows();
   if(!rows.length){ showAlert('No staged inventory to export.','warning'); return; }
   const ds=function(d){return d?new Date(d).toLocaleDateString('en-US'):'';};
-  const aoa=[['Location','BL (Load)','PO #','Invoice #','Status','SKU','Lot','Skid ID','Product ID 1','Product ID 2','Date Staged','QTY']];
+  const aoa=[['Location','BL (Load)','PO #','Load ID','Status','SKU','Lot','Skid ID','Product ID 1','Product ID 2','Date Staged','QTY']];
   rows.forEach(function(r){
     if(r.conflict){
       const cands=(r.candidates||[]).map(function(c){return 'BL '+c.bl+(c.status?' ('+c.status+')':'');}).join(' | ');
